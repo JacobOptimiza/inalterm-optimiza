@@ -1,13 +1,12 @@
-//! The main window's view: title bar, file tree sidebar, the pane group of terminals and pages, status bar, the
+//! The main window's view: file tree sidebar, pane group with tabs and window controls, the
 //! command palette and the new-tab menu; the window's material (HyperGlass, Mica, opaque) and the app's actions.
 
-use std::cell::Cell;
+mod compact;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use inal_panes::{PaneGroup, PaneGroupEvent, PaneItem, SplitDirection};
@@ -15,7 +14,7 @@ use inal_term::{ShellProfile, SpawnOptions, TerminalEvent, TerminalView};
 use inal_tree::{FileTree, FileTreeEvent, IconProvider};
 use inal_ui::icons::{IconName, icon, names};
 use inal_ui::motion::{Clock, Motion, Spring, springs};
-use inal_ui::widgets::{divider_v, icon_button};
+use inal_ui::widgets::divider_v;
 use inal_ui::{Settings, Theme, t};
 use inal_zed::{ExtensionsPage, IconTheme, ZedStore};
 
@@ -29,8 +28,7 @@ use crate::state::{self, State};
 
 const SIDEBAR_MIN: f32 = 160.;
 const SIDEBAR_MAX: f32 = 560.;
-const STATUS_HEIGHT: f32 = 24.;
-const MENU_W: f32 = 268.;
+const MENU_W: f32 = 322.;
 const MENU_OPEN: Spring = Spring::new(28.0, 0.78);
 
 /// A terminal of this window: the host the pane shows and the terminal inside it.
@@ -41,6 +39,7 @@ struct Term {
 
 /// The new-tab menu (the shells), open below the title bar's "+" or where a tab bar's arrow was clicked.
 struct ShellMenu {
+    folders: bool,
     at: Point<Pixels>,
     opened: f64,
     appear: Motion,
@@ -51,7 +50,7 @@ pub struct Workspace {
     panes: Entity<PaneGroup>,
     tree: Entity<FileTree>,
     terms: Vec<Term>,
-    /// The terminal last active (what the title bar, status bar and file tree follow while a page is active).
+    /// The terminal last active (what the tab menu and file tree follow while a page is active).
     current: Option<WeakEntity<TerminalView>>,
     settings_page: WeakEntity<SettingsPage>,
     extensions_page: WeakEntity<ExtensionsPage>,
@@ -59,10 +58,6 @@ pub struct Workspace {
     /// Where the keyboard was before the palette opened.
     palette_return: Option<FocusHandle>,
     menu: Option<ShellMenu>,
-    /// The title bar's chevron, for placing the menu under it.
-    chevron_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    chevron_turn: Motion,
-    logo_turn: Motion,
     icon_theme: Option<Arc<IconTheme>>,
     state: State,
     clock: Clock,
@@ -193,9 +188,6 @@ impl Workspace {
             palette: None,
             palette_return: None,
             menu: None,
-            chevron_bounds: Rc::default(),
-            chevron_turn: Motion::at(springs::LIVELY, 0.),
-            logo_turn: Motion::at(springs::BOUNCY, if state.sidebar_open { 1. } else { 0. }),
             icon_theme: None,
             state,
             clock: Clock::new(),
@@ -735,7 +727,7 @@ impl Workspace {
         let now = self.clock.now();
         let mut appear = Motion::at(MENU_OPEN, 0.);
         appear.set_target(1., now, Theme::get(cx).animate());
-        self.menu = Some(ShellMenu { at, opened: now, appear, closing: false });
+        self.menu = Some(ShellMenu { folders: false, at, opened: now, appear, closing: false });
         cx.notify();
     }
 
@@ -837,334 +829,6 @@ impl Workspace {
 
     // ---- drawing ---------------------------------------------------------------------------------------------------
 
-    fn render_title_bar(&mut self, now: f64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::get(cx);
-        let (p, animate) = (*theme.palette(), theme.animate());
-        let term = self.active_terminal(cx);
-        let cwd = term.as_ref().and_then(|t| t.read(cx).cwd());
-        let shell = term.as_ref().and_then(|t| t.read(cx).shell().cloned());
-        let sidebar_open = self.state.sidebar_open;
-        // the logo's mark turns a whole turn on a bouncy spring as the tree opens, and back as it closes
-        self.logo_turn.set_target(if sidebar_open { 1. } else { 0. }, now, animate);
-        let logo_turn = self.logo_turn.value(now);
-        if self.logo_turn.running(now) {
-            window.request_animation_frame();
-        }
-
-        // the chevron turns half a turn while the menu is open
-        let open = self.menu.as_ref().is_some_and(|m| !m.closing);
-        self.chevron_turn.set_target(if open { 1. } else { 0. }, now, animate);
-        let turn = self.chevron_turn.value(now);
-        if self.chevron_turn.running(now) {
-            window.request_animation_frame();
-        }
-
-        let default_name: SharedString = {
-            let id = shells::default_id(cx);
-            shells::list(cx).iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_else(|| t!("Terminal").to_string()).into()
-        };
-        // gpui-kit's title bar never shrinks what it is given, so a narrow window would push the caption buttons out of
-        // sight: the bar gets exactly the room left of them, and drops what matters least as the window narrows.
-        let bar_w = (f32::from(window.viewport_size().width) - TITLE_LEFT_PAD - CAPTION_BUTTONS_W).max(0.);
-        let bounds_slot = self.chevron_bounds.clone();
-        let split_button = div()
-            .flex()
-            .items_center()
-            .h(px(26.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(p.divider)
-            .bg(p.tile_bg)
-            .child(
-                div()
-                    .id("new-tab")
-                    // (a hitbox of its own: otherwise the title bar's drag area takes the click)
-                    .occlude()
-                    .h_full()
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .rounded_l(px(7.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.hover))
-                    .active(|s| s.bg(p.pressed))
-                    .child(icon(names::NEW_TERMINAL, px(14.), p.text))
-                    .when(bar_w >= 760., |d| d.child(div().text_xs().text_color(p.text_secondary).child(default_name.clone())))
-                    .tooltip(move |window, cx| {
-                        inal_ui::widgets::tooltip(format!("{} · {}", t!("New tab"), default_name).into(), Some(hints::NEW_TAB.into()), window, cx)
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.open_terminal(None, None, window, cx))),
-            )
-            .child(div().w(px(1.)).h(px(14.)).bg(p.divider))
-            .child(
-                div()
-                    .id("new-tab-menu")
-                    // (a hitbox of its own: otherwise the title bar's drag area takes the click)
-                    .occlude()
-                    .h_full()
-                    .w(px(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_r(px(7.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.hover))
-                    .active(|s| s.bg(p.pressed))
-                    .child(canvas(move |b, _, _| bounds_slot.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
-                    .child(
-                        svg()
-                            .path(IconName::ChevronDown.path())
-                            .size(px(12.))
-                            .text_color(if open { p.accent } else { p.text_secondary })
-                            .with_transformation(Transformation::rotate(radians(std::f32::consts::PI * turn))),
-                    )
-                    .tooltip(|window, cx| inal_ui::widgets::tooltip(t!("Open a shell").into(), None, window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let at = this.chevron_bounds.get().map(|b| b.bottom_right() - point(px(MENU_W), px(-6.))).unwrap_or(point(px(200.), px(40.)));
-                        this.open_menu(at, cx);
-                    })),
-            );
-
-        TitleBar::new().bg(p.titlebar_bg).border_color(Hsla { a: 0.0, ..p.divider }).child(
-            div()
-                .flex()
-                .flex_none()
-                .w(px(bar_w))
-                .min_w_0()
-                .overflow_hidden()
-                .h_full()
-                .items_center()
-                .justify_between()
-                .gap(px(if bar_w < 520. { 6. } else { 12. }))
-                .pr(px(8.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            // the logo's mark is the file tree's button (Ctrl+Shift+B); the wordmark stays part of the drag area
-                            div()
-                                .id("logo")
-                                .occlude()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .size(px(28.))
-                                .rounded(px(7.))
-                                .cursor_pointer()
-                                .when(sidebar_open, |d| d.bg(Hsla { a: 0.14, ..p.accent }))
-                                .hover(move |s| s.bg(p.hover))
-                                .active(move |s| s.bg(p.pressed))
-                                .tooltip(|window, cx| {
-                                    inal_ui::widgets::tooltip(
-                                        t!("Show or hide the file tree").into(),
-                                        Some(hints::TOGGLE_SIDEBAR.into()),
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
-                                .child(
-                                    svg()
-                                        .path(LOGO_ICON)
-                                        .w(px(15.))
-                                        .h(px(16.5))
-                                        .flex_none()
-                                        .text_color(if sidebar_open { p.accent } else { p.text })
-                                        .with_transformation(Transformation::rotate(radians(
-                                            logo_turn * std::f32::consts::TAU,
-                                        ))),
-                                ),
-                        )
-                        // the wordmark's viewBox is 4010 x 780 font units: 12 px high
-                        .when(bar_w >= 560., |d| d.child(svg().path(LOGO_WORDMARK).w(px(61.7)).h(px(12.)).flex_none().text_color(p.text))),
-                )
-                .child(self.breadcrumb(cwd.as_deref(), shell.as_ref(), cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(2.))
-                        .child(split_button)
-                        .child(div().w(px(6.)))
-                        .when(bar_w >= 440., |d| d.child(
-                            icon_button("split-right", names::SPLIT_RIGHT)
-                                .tooltip(t!("Split right"))
-                                .keys(hints::SPLIT_RIGHT)
-                                .on_click(cx.listener(|this, _, window, cx| this.split(SplitDirection::Right, window, cx))),
-                        ))
-                        .when(bar_w >= 440., |d| d.child(
-                            icon_button("split-down", names::SPLIT_DOWN)
-                                .tooltip(t!("Split down"))
-                                .keys(hints::SPLIT_DOWN)
-                                .on_click(cx.listener(|this, _, window, cx| this.split(SplitDirection::Down, window, cx))),
-                        ))
-                        .when(bar_w >= 360., |d| d.child(
-                            icon_button("palette", names::PALETTE)
-                                .tooltip(t!("Command palette"))
-                                .keys(hints::PALETTE)
-                                .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(Mode::Commands, window, cx))),
-                        ))
-                        .child(
-                            icon_button("settings", names::SETTINGS)
-                                .tooltip(t!("Settings"))
-                                .keys(hints::SETTINGS)
-                                .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-                        ),
-                ),
-        )
-        .into_any_element()
-    }
-
-    /// The active terminal's folder as clickable segments (the last ones, so it stays short); a click shows that folder
-    /// in the file tree.
-    fn breadcrumb(&self, cwd: Option<&Path>, shell: Option<&ShellProfile>, cx: &mut Context<Self>) -> AnyElement {
-        let p = *Theme::get(cx).palette();
-        let mut row = div().flex().flex_1().min_w_0().items_center().justify_center().gap(px(2.)).text_xs().overflow_hidden();
-        let Some(cwd) = cwd else { return row.into_any_element() };
-        if let Some(s) = shell {
-            row = row.child(div().mr(px(4.)).child(icon(shells::icon_of(s), px(12.), p.accent)));
-        }
-        let mut parts: Vec<PathBuf> = cwd.ancestors().map(Path::to_path_buf).collect();
-        parts.reverse();
-        let total = parts.len();
-        let shown = parts.iter().enumerate().skip(total.saturating_sub(4));
-        if total > 4 {
-            row = row.child(div().text_color(p.text_tertiary).child("…")).child(icon(IconName::ChevronRight, px(10.), p.text_tertiary));
-        }
-        for (i, part) in shown {
-            let last = i + 1 == total;
-            let name = part.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| part.display().to_string());
-            let target = part.clone();
-            row = row.child(
-                div()
-                    .id(("crumb", i))
-                    // (a hitbox of its own: otherwise the title bar's drag area takes the click)
-                    .occlude()
-                    .px(px(5.))
-                    .py(px(2.))
-                    .rounded(px(5.))
-                    .truncate()
-                    .cursor_pointer()
-                    .text_color(if last { p.text } else { p.text_secondary })
-                    .when(last, |d| d.font_weight(FontWeight::MEDIUM))
-                    .hover(|s| s.bg(p.hover).text_color(p.text))
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let t = target.clone();
-                        if !this.state.sidebar_open {
-                            this.state.sidebar_open = true;
-                            this.state.save();
-                        }
-                        this.tree.update(cx, |tree, cx| tree.set_root(t, cx));
-                        cx.notify();
-                    })),
-            );
-            if !last {
-                row = row.child(icon(IconName::ChevronRight, px(10.), p.text_tertiary));
-            }
-        }
-        row.into_any_element()
-    }
-
-    fn render_status_bar(&self, cx: &App) -> AnyElement {
-        let theme = Theme::get(cx);
-        let p = *theme.palette();
-        let term = self.active_terminal(cx);
-        let t = term.as_ref().map(|t| t.read(cx));
-        let shell = t.and_then(|t| t.shell());
-        let shell_icon = shell.map(shells::icon_of).unwrap_or(names::TERMINAL);
-        let shell_name: SharedString = shell.map(|s| s.name.clone()).unwrap_or_else(|| t!("Terminal").to_string()).into();
-        let cwd: SharedString = t.and_then(|t| t.cwd()).map(|p| p.display().to_string()).unwrap_or_default().into();
-        let grid: Option<SharedString> = t.and_then(|t| t.grid_size()).map(|(c, r)| format!("{c}×{r}").into());
-        let exited = t.is_some_and(|t| t.exited().is_some());
-        let theme_name: SharedString = {
-            let n = inal_zed::applied_theme(cx);
-            if n.is_empty() { "rustyfiles".into() } else { n }
-        };
-        let backdrop: SharedString = if self.glass.shown() {
-            t!("HyperGlass").into()
-        } else if let Some(why) = self.glass.failure() {
-            format!("{} · {why}", t!("Mica")).into()
-        } else {
-            match theme.look.material {
-                WindowBackgroundAppearance::MicaBackdrop | WindowBackgroundAppearance::MicaAltBackdrop => t!("Mica").into(),
-                WindowBackgroundAppearance::Blurred => t!("Acrylic").into(),
-                _ => t!("Solid").into(),
-            }
-        };
-        let dot = || div().size(px(3.)).rounded_full().bg(p.text_tertiary).opacity(0.6);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .h(px(STATUS_HEIGHT))
-            .px(px(12.))
-            .gap(px(12.))
-            .text_size(px(11.))
-            .text_color(p.text_tertiary)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(5.))
-                            .text_color(p.text_secondary)
-                            .child(icon(shell_icon, px(11.), if exited { p.danger } else { p.accent }))
-                            .child(shell_name),
-                    )
-                    .child(dot())
-                    .child(div().truncate().child(cwd)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .when_some(crate::update::pending_version(), |d, v| {
-                        d.child(
-                            div()
-                                .id("update-ready")
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .h(px(18.))
-                                .px(px(7.))
-                                .rounded(px(5.))
-                                .bg(Hsla { a: 0.16, ..p.accent })
-                                .text_color(p.text)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(Hsla { a: 0.26, ..p.accent }))
-                                .child(icon(IconName::CircleArrowUp, px(11.), p.accent))
-                                .child(inal_ui::i18n::fill(t!("Restart to update to {version}"), &[("version", &v)]))
-                                .tooltip(|window, cx| inal_ui::widgets::tooltip(t!("Running programs keep running").into(), None, window, cx))
-                                .on_click(|_, window, cx| window.dispatch_action(Box::new(keys::RestartToUpdate), cx)),
-                        )
-                        .child(dot())
-                    })
-                    .when_some(grid, |d, g| d.child(g).child(dot()))
-                    .child(div().flex().items_center().gap(px(4.)).child(icon(IconName::Palette, px(11.), p.text_tertiary)).child(theme_name))
-                    .child(dot())
-                    .child(backdrop)
-                    .child(dot())
-                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
-            )
-            .into_any_element()
-    }
-
     fn render_menu(&mut self, now: f64, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let v = menu.appear.value(now);
@@ -1232,30 +896,10 @@ impl Workspace {
         if !settled {
             window.request_animation_frame();
         }
-        let footer = div()
-            .id("menu-settings")
-            .mx(px(5.))
-            .mb(px(5.))
-            .h(px(30.))
-            .px(px(9.))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .rounded(px(7.))
-            .text_xs()
-            .text_color(p.text_secondary)
-            .cursor_pointer()
-            .hover(|s| s.bg(p.hover).text_color(p.text))
-            .child(icon(IconName::Settings, px(13.), p.text_tertiary))
-            .child(t!("Default shell…"))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.close_menu(cx);
-                this.open_settings(window, cx);
-            }));
-
         let viewport = window.viewport_size();
         let x = f32::from(at.x).clamp(8., (f32::from(viewport.width) - MENU_W - 8.).max(8.));
-        let y = f32::from(at.y) - (1. - v) * 8.;
+        let height = f32::from(viewport.height);
+        let y = (f32::from(at.y) + 16.).clamp(35., (height - 420.).max(35.)) - (1. - v) * 8.;
         let shadow = BoxShadow { color: Hsla { a: 0.3 * fade, ..gpui_kit::black() }, offset: point(px(0.), px(12.)), blur_radius: px(32.), spread_radius: px(-6.), inset: false };
         let panel = div()
             .absolute()
@@ -1272,10 +916,16 @@ impl Workspace {
             .shadow(vec![shadow])
             .text_color(p.text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().px(px(14.)).pt(px(9.)).pb(px(2.)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text_tertiary).child(t!("NEW TAB")))
-            .child(items)
-            .child(div().h(px(1.)).mx(px(10.)).bg(p.divider))
-            .child(div().pt(px(5.)).child(footer));
+            .child(
+                div()
+                    .id("compact-menu-scroll")
+                    .max_h(px((height - y - 12.).max(80.)))
+                    .overflow_y_scroll()
+                    .child(div().px(px(14.)).pt(px(9.)).pb(px(2.)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text_tertiary).child(t!("NEW TAB")))
+                    .child(items)
+                    .child(div().h(px(1.)).mx(px(10.)).bg(p.divider))
+                    .child(self.compact_commands(cx)),
+            );
         Some(
             div()
                 .id("menu-scrim")
@@ -1438,8 +1088,6 @@ impl Render for Workspace {
         }
         let sidebar_fade = (sidebar_w / self.state.sidebar_width.max(1.)).clamp(0., 1.);
 
-        let title_bar = self.render_title_bar(now, window, cx);
-        let status_bar = self.render_status_bar(cx);
         let menu = self.render_menu(now, window, cx);
         div()
             .id("workspace")
@@ -1517,7 +1165,6 @@ impl Render for Workspace {
                     }
                 }),
             )
-            .child(title_bar)
             .child(
                 div()
                     .flex()
@@ -1572,7 +1219,6 @@ impl Render for Workspace {
                     })
                     .child(div().flex_1().min_w_0().h_full().child(self.panes.clone())),
             )
-            .child(status_bar)
             .when_some(menu, |d, m| d.child(m))
             .when_some(self.palette.clone(), |d, palette| d.child(palette))
     }
