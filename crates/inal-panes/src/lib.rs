@@ -1348,7 +1348,8 @@ impl PaneGroup {
         }
         let tabs_end = x;
 
-        // empty part: a double-click asks for a new tab
+        // Keep the native drag region clear of the pane zoom button and the tab actions.
+        // Leave the original double-click target intact on the other panes.
         bar = bar.child(
             div()
                 .id(("tab-fill", id.0))
@@ -1356,8 +1357,8 @@ impl PaneGroup {
                 .top_0()
                 .bottom_0()
                 .when(caption, |d| d.window_control_area(WindowControlArea::Drag))
-                .left(px((tabs_end + 2. * BTN + 4.).max(0.0)))
-                .right_0()
+                .left(px((tabs_end + if caption { 2. * BTN + 4. } else { 0. }).max(0.0)))
+                .right(px(if caption && zoom_btn { BAR_PAD + BTN } else { 0. }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, e: &MouseDownEvent, window, cx| {

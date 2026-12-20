@@ -53,7 +53,8 @@ pub(super) fn row(bar: AnyElement, width: f32, bg: Hsla) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{CAPTION, PaneId, Tree, owns_caption, reserved};
+    use crate::SplitDirection;
     #[test]
     fn caption_tracks_splits_zoom_and_closing() {
         let (a, b, c) = (PaneId(1), PaneId(2), PaneId(3));
