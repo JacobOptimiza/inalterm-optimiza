@@ -1058,10 +1058,6 @@ fn shell_rows(cx: &App) -> Vec<Row> {
         .collect()
 }
 
-/// gpui-kit's title bar: its left padding on Windows, and the minimize, maximize and close buttons (34 px each).
-const TITLE_LEFT_PAD: f32 = 12.;
-const CAPTION_BUTTONS_W: f32 = 3. * 34.;
-
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
