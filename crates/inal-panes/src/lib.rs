@@ -11,6 +11,7 @@
 //! - The layout saves to and loads from [`SerializedLayout`].
 
 mod element;
+mod compact;
 mod geom;
 mod serial;
 mod tree;
@@ -1272,6 +1273,9 @@ impl PaneGroup {
             let g = self.geom.borrow();
             g.size_of(id).map(|r| r.w).or(g.bounds.map(|b| b.w)).unwrap_or(800.0)
         };
+        let caption = compact::owns_caption(&self.tree, self.zoomed, id);
+        let reserved = compact::reserved(bar_w, caption);
+        let bar_w = bar_w - reserved;
         let zoom_btn = f.multi || self.zoomed.is_some();
         let avail = bar_w - 2.0 * BAR_PAD - (2.0 * BTN + 6.0) - if zoom_btn { BTN + 6.0 } else { 0.0 };
 
@@ -1351,7 +1355,8 @@ impl PaneGroup {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(px(tabs_end.max(0.0)))
+                .when(caption, |d| d.window_control_area(WindowControlArea::Drag))
+                .left(px((tabs_end + 2. * BTN + 4.).max(0.0)))
                 .right_0()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1544,7 +1549,8 @@ impl PaneGroup {
                 ),
             );
         }
-        bar.into_any_element()
+        let bar = bar.into_any_element();
+        if caption { compact::row(bar, reserved, f.bar_bg) } else { bar }
     }
 
     fn request_new_tab(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
