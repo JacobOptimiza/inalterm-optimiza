@@ -42,11 +42,15 @@ try {
         $env:INALTERM_CONFIG_DIR=$profileDir.FullName
         Copy-Item "$env:APPDATA/inalterm/settings.toml","$env:APPDATA/inalterm/themes" $profileDir.FullName -Recurse
         $proc=Start-Process -FilePath $bin -WindowStyle Hidden -ArgumentList ('--cwd "'+$profileDir.FullName+'"') -PassThru
-        Start-Sleep 9
-        $proc.Refresh()
-        if($proc.HasExited -or !$proc.Responding -or $proc.Path -ne $bin){throw 'Error de inicio'}
-        [void]$proc.CloseMainWindow()
-        if(!$proc.WaitForExit(9000)){throw 'La ventana de prueba sigue abierta'}
+        $timeout=[DateTime]::UtcNow.AddSeconds(50)
+        do {
+            Start-Sleep -Milliseconds 500
+            $proc.Refresh()
+        } until ($proc.HasExited -or $proc.MainWindowHandle -ne [IntPtr]::Zero -or [DateTime]::UtcNow -gt $timeout)
+        if($proc.HasExited -or !$proc.Responding -or $proc.Path -ne $bin -or $proc.MainWindowHandle -eq [IntPtr]::Zero){throw 'Error de inicio'}
+        Start-Sleep 2
+        if(!$proc.CloseMainWindow()){throw 'No se pudo cerrar la ventana aislada'}
+        if(!$proc.WaitForExit(30000)){throw 'La ventana de prueba sigue abierta'}
     } finally {$env:INALTERM_CONFIG_DIR=$previous}
     if(!$SoloPrueba){& "$PSScriptRoot/Instalar.ps1" -Version $v -Bin $bin}
 } finally {Pop-Location}
