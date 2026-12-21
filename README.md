@@ -33,8 +33,8 @@ Install [Rustup](https://rustup.rs/), Git and Visual Studio Build Tools with **D
 ```powershell
 git clone -b optimiza https://github.com/JacobOptimiza/inalterm-optimiza.git
 cd inalterm-optimiza
-rustup toolchain install 1.97.1 --profile minimal
-cargo +1.97.1 build --locked --release -p inalterm
+rustup toolchain install 1.100.1 --profile minimal
+cargo +1.100.1 build --locked --release -p inalterm
 $env:INALTERM_CONFIG_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 .\target\release\inalterm.exe
 ```
@@ -44,7 +44,7 @@ Keep the generated ConPTY files beside the executable. The temporary configurati
 ### Check the changes
 
 ```powershell
-cargo +1.97.1 test --locked -p inal-panes -p inal-term --lib
+cargo +1.100.1 test --locked -p inal-panes -p inal-term --lib
 ```
 
 1. Split right, then down. Zoom and restore a pane, close the top-right pane and check that only one set of window controls remains.
