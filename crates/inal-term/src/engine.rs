@@ -580,6 +580,12 @@ mod win {
         let theme = *shared.theme.lock().unwrap();
         for r in replies {
             let text = match r {
+                // The VT parser doesn't own DECSET 9001. Report the state used by
+                // encode_event so Windows clients can negotiate framed paste.
+                Event::PtyWrite(t) if t == "\x1b[?9001;0$y" => {
+                    let enabled = shared.win32_input.load(std::sync::atomic::Ordering::Relaxed);
+                    String::from(if enabled { "\x1b[?9001;1$y" } else { "\x1b[?9001;2$y" })
+                }
                 Event::PtyWrite(t) => t,
                 Event::ColorRequest(index, format) => {
                     let Some(theme) = theme else { continue };
@@ -1029,6 +1035,13 @@ mod tests {
             let _ = in_tx.send(b);
         });
         let got: Vec<String> = in_rx.try_iter().map(|b| String::from_utf8(b.into_owned()).unwrap()).collect();
+        for (on, expected) in [(true, "\x1b[?9001;1$y"), (false, "\x1b[?9001;2$y")] {
+            shared.win32_input.store(on, std::sync::atomic::Ordering::Relaxed);
+            parser.advance(&mut term, b"\x1b[?2004h\x1b[?2004$p\x1b[?9001$p");
+            super::win::send_replies(&term, &shared, &|b| in_tx.send(b).unwrap());
+            let replies: Vec<_> = in_rx.try_iter().map(|b| b.into_owned()).collect();
+            assert_eq!(replies, [b"\x1b[?2004;1$y".to_vec(), expected.as_bytes().to_vec()]);
+        }
         let hex = |c: gpui_kit::Hsla| {
             let c = crate::colors::hsla_to_rgb(c);
             format!("rgb:{0:02x}{0:02x}/{1:02x}{1:02x}/{2:02x}{2:02x}", c.r, c.g, c.b)
