@@ -2604,7 +2604,7 @@ impl Workspace {
             self.active_terminal(cx).and_then(|t| t.read(cx).cwd()).map(|p| p.ancestors().count()).unwrap_or(0)
         } else { 0 };
         let est_h = 30. + 10. + list.len().max(1) as f32 * 32. + 1. + 10. + 5. * 30. + 30. + ancestors as f32 * 24. + 52.;
-        let y = (f32::from(at.y) + 16.).min((vh - est_h - 8.).max(8.)).max(35.) - (1. - v) * 8.;
+        let y = compact::menu_y(f32::from(at.y), vh, est_h, v);
         let shadow = BoxShadow { color: Hsla { a: 0.3 * fade, ..gpui_kit::black() }, offset: point(px(0.), px(12.)), blur_radius: px(32.), spread_radius: px(-6.), inset: false };
         let panel = div()
             .absolute()

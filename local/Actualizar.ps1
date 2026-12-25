@@ -24,17 +24,14 @@ try {
     $manifest=Get-Content Cargo.toml -Raw
     if(!$manifest.Contains('version = "'+$v+'"')){throw 'La versión del código difiere del complemento.'}
     $env:CARGO_TARGET_DIR="$env:TEMP\inal-compact-build"
-    $env:CARGO_PROFILE_RELEASE_LTO='false'
-    $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS='32'
-    $env:CARGO_PROFILE_RELEASE_OPT_LEVEL='2'
     $scheme=[regex]::Match((powercfg /getactivescheme | Out-String),'[a-fA-F0-9-]{36}').Value
     try {
-        if($Equilibrado -and $scheme){powercfg /setactive SCHEME_BALANCED}
+        if($Equilibrado -and $scheme){powercfg /setactive SCHEME_BALANCED;if($LASTEXITCODE){throw 'No se pudo cambiar el plan de energia'}}
         cargo build --locked --release -p inalterm
         if($LASTEXITCODE){throw 'Falló la compilación'}
         cargo test --locked --release --workspace
         if($LASTEXITCODE){throw 'Fallaron las pruebas'}
-    } finally {if($Equilibrado -and $scheme){powercfg /setactive $scheme}}
+    } finally {if($Equilibrado -and $scheme){powercfg /setactive $scheme;if($LASTEXITCODE){throw 'No se pudo restaurar el plan de energia'}}}
     $bin="$env:CARGO_TARGET_DIR\release\inalterm.exe"
     $profileDir=New-Item -ItemType Directory "$env:TEMP\inal-check-$([guid]::NewGuid())"
     $previous=$env:INALTERM_CONFIG_DIR
@@ -51,10 +48,20 @@ try {
             $proc.Refresh()
             $handle=[Compact.Window]::Find($proc.Id)
         } until ($proc.HasExited -or $handle -ne [IntPtr]::Zero -or [DateTime]::UtcNow -gt $timeout)
-        if($proc.HasExited -or !$proc.Responding -or $proc.Path -ne $bin -or $handle -eq [IntPtr]::Zero){throw 'Error de inicio'}
+        if($proc.HasExited -or !$proc.Responding -or $proc.Path -ne $bin -or $handle -eq [IntPtr]::Zero){throw 'Error de inicio: sin ventana no se instala nada. Ejecuta -SoloPrueba desde el escritorio.'}
         Start-Sleep 2
         if(![Compact.Window]::PostMessageW($handle,16,0,0)){throw 'No se pudo cerrar la ventana aislada'}
         if(!$proc.WaitForExit(30000)){throw 'La ventana de prueba sigue abierta'}
     } finally {$env:INALTERM_CONFIG_DIR=$previous;$env:INALTERM_NO_HOST=$previousNoHost}
-    if(!$SoloPrueba){& "$PSScriptRoot/Instalar.ps1" -Version $v -Bin $bin}
+    if(!$SoloPrueba){
+        & "$PSScriptRoot/Instalar.ps1" -Version $v -Bin $bin
+        $installed=Join-Path $addon "$v\inalterm.exe"
+        if((Get-FileHash $installed).Hash -ne (Get-FileHash $bin).Hash){throw 'El ejecutable instalado no coincide con el probado.'}
+        $pin=Join-Path $env:APPDATA 'rustyfiles\dock-pins\inalterm.lnk'
+        if(Test-Path $pin){
+            $shell=New-Object -ComObject WScript.Shell
+            $link=$shell.CreateShortcut($pin)
+            if($link.TargetPath -ne $installed){$link.TargetPath=$installed;$link.Save()}
+        }
+    }
 } finally {Pop-Location}

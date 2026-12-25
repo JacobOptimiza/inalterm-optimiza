@@ -4,7 +4,7 @@ Base oficial [gelenmedya/inalterm v0.1.7](https://github.com/gelenmedya/inalterm
 
 ## Uso
 
-La flecha junto a + abre los perfiles, las divisiones, el árbol, la paleta y los ajustes. En el menú, pulsa la carpeta para elegir un directorio superior como raíz del árbol. Al pie se muestran el perfil, las dimensiones, el tema, el material, la versión y la acción de reinicio si hay una actualización pendiente. Los indicadores y avisos permanecen en las pestañas. El espacio libre junto a los botones de ventana sirve para arrastrar la ventana. En una división superior derecha de menos de 280 píxeles lógicos los controles de ventana se colocan encima de esa fila para no tapar pestañas o botones.
+La flecha junto a + abre los perfiles, las divisiones, el árbol, la paleta y los ajustes. En el menú, pulsa la carpeta para elegir un directorio superior como raíz del árbol. Al pie se muestran el perfil, las dimensiones, el tema, el material, la versión y el aviso informativo si hay una actualización oficial pendiente, sin acción de salto a ella. Los indicadores y avisos permanecen en las pestañas. El espacio libre junto a los botones de ventana sirve para arrastrar la ventana. En una división superior derecha de menos de 280 píxeles lógicos los controles de ventana se colocan encima de esa fila para no tapar pestañas o botones.
 
 ## Actualización
 
@@ -20,7 +20,7 @@ El parámetro opcional -Equilibrado selecciona ese plan durante la compilación 
 
 El script lee installed.json, busca la etiqueta oficial coincidente y conserva una rama de respaldo antes del merge. Una colisión cancela el merge. Resuelve la actualización en una rama de prueba y revisa los cambios de upstream antes de integrarlos en local/compact. No fuerces el reemplazo de los archivos completos. Si ya se integró la versión y falla la compilación, el código queda disponible para corregirlo y la instalación se conserva.
 
-La compilación usa cargo build --locked --release con optimización 2, sin LTO y 32 unidades de generación. Después ejecuta las pruebas de bibliotecas y un arranque en un perfil temporal. El instalador solo sustituye inalterm.exe de la versión registrada. Conserva el original por SHA-256 en Tools\Inalterm\Respaldo bajo su versión. No cambia installed.json, los temas, las sesiones, los accesos ni el ejecutable de RustyFiles.
+La compilación usa cargo build --locked --release con el perfil release oficial (optimización 3, LTO thin, 4 unidades de generación, strip). Después ejecuta las pruebas del workspace y un arranque en un perfil temporal. El instalador solo sustituye inalterm.exe de la versión registrada. Conserva el original por SHA-256 en Tools\Inalterm\Respaldo bajo su versión. No cambia installed.json, los temas, las sesiones, los accesos ni el ejecutable de RustyFiles.
 
 ## Volver al ejecutable anterior de la misma versión
 

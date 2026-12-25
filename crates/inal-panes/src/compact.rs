@@ -67,6 +67,9 @@ mod tests {
         tree.remove(b, 1., true);
         assert!(owns_caption(&tree, None, c));
         assert_eq!(reserved(180., true), 0.);
+        assert_eq!(reserved(CAPTION + 127., true), 0.);
+        assert_eq!(reserved(CAPTION + 128., true), CAPTION);
         assert_eq!(reserved(900., true), CAPTION);
+        assert_eq!(reserved(900., false), 0.);
     }
 }

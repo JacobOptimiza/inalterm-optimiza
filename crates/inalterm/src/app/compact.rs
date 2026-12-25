@@ -194,14 +194,10 @@ impl Workspace {
                                 .rounded(px(5.))
                                 .bg(Hsla { a: 0.16, ..p.accent })
                                 .text_color(p.text)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(Hsla { a: 0.26, ..p.accent }))
                                 .child(icon(IconName::CircleArrowUp, px(11.), p.accent))
-                                .child(inal_ui::i18n::fill(t!("Restart to update to {version}"), &[("version", &v)]))
-                                .tooltip(|window, cx| {
-                                    inal_ui::widgets::tooltip(t!("Running programs keep running").into(), None, window, cx)
-                                })
-                                .on_click(|_, window, cx| window.dispatch_action(Box::new(keys::RestartToUpdate), cx)),
+                                // Informative only: updating is a deliberate merge of the official
+                                // release into this build, never a click that jumps to it.
+                                .child(inal_ui::i18n::fill(t!("Version {version} installed: run Actualizar.ps1"), &[("version", &v)])),
                         )
                         .child(dot())
                     })
@@ -222,6 +218,12 @@ impl Workspace {
     }
 }
 
+/// Menu top for a window `vh` tall: below the anchor where it fits, never above the tab row and
+/// never panicking on a short window; the panel's max height does the rest.
+pub(super) fn menu_y(at_y: f32, vh: f32, est_h: f32, v: f32) -> f32 {
+    (at_y + 16.).min((vh - est_h - 8.).max(8.)).max(35.) - (1. - v) * 8.
+}
+
 /// The last command's exit code as upstream's status bar worded it, kept in the compact menu.
 fn exit_label(code: i32) -> String {
     match code {
@@ -235,11 +237,20 @@ fn exit_label(code: i32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::exit_label;
+    use super::{exit_label, menu_y};
     #[test]
     fn exit_labels_cover_upstream_codes() {
         for code in [0, 126, 127, 130, 42] {
             assert!(exit_label(code).contains(&code.to_string()), "{code}");
         }
+    }
+    #[test]
+    fn menu_y_stays_inside_short_windows() {
+        // 320px window, tall menu: pinned under the tab row, no panic.
+        assert_eq!(menu_y(200., 320., 600., 1.), 35.);
+        // Roomy window: just below the anchor.
+        assert_eq!(menu_y(100., 900., 400., 1.), 116.);
+        // Near the bottom: pulled up so the estimate fits.
+        assert_eq!(menu_y(800., 900., 400., 1.), 492.);
     }
 }

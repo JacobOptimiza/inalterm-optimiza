@@ -1170,6 +1170,17 @@ mod tests {
             let replies: Vec<_> = in_rx.try_iter().map(|b| b.into_owned()).collect();
             assert_eq!(replies, [b"\x1b[?2004;1$y".to_vec(), expected.as_bytes().to_vec()]);
         }
+        // Setting or resetting 9001 is not a query: no DECRQM reply of its own.
+        parser.advance(&mut term, b"\x1b[?9001h\x1b[?9001l");
+        super::win::send_replies(&term, &shared, &|b| in_tx.send(b).unwrap());
+        assert_eq!(in_rx.try_iter().count(), 0);
+        // A query split across chunks still gets exactly one reply.
+        shared.win32_input.store(true, std::sync::atomic::Ordering::Relaxed);
+        parser.advance(&mut term, b"\x1b[?90");
+        parser.advance(&mut term, b"01$p");
+        super::win::send_replies(&term, &shared, &|b| in_tx.send(b).unwrap());
+        let replies: Vec<_> = in_rx.try_iter().map(|b| b.into_owned()).collect();
+        assert_eq!(replies, [b"\x1b[?9001;1$y".to_vec()]);
         let hex = |c: gpui_kit::Hsla| {
             let c = crate::colors::hsla_to_rgb(c);
             format!("rgb:{0:02x}{0:02x}/{1:02x}{1:02x}/{2:02x}{2:02x}", c.r, c.g, c.b)
