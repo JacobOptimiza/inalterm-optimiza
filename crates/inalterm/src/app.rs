@@ -2762,13 +2762,6 @@ fn command_rows(cx: &App) -> Vec<Row> {
         Row::new(t!("Restart inalterm"), IconName::RefreshCw, a(Box::new(keys::Restart))).keywords("restart inalterm relaunch reload keep running programs sessions"),
         Row::new(t!("Quit"), IconName::Power, a(Box::new(keys::Quit))).keywords("exit close app"),
     ]);
-    if let Some(v) = crate::update::pending_version() {
-        rows.insert(
-            0,
-            Row::new(inal_ui::i18n::fill(t!("Restart to update to {version}"), &[("version", &v)]), IconName::CircleArrowUp, a(Box::new(keys::RestartToUpdate)))
-                .keywords("update upgrade new version"),
-        );
-    }
     rows
 }
 
@@ -2901,7 +2894,6 @@ impl Render for Workspace {
             }))
             // (after this window's update ends: the restart goes into every window, this one included)
             .on_action(|_: &keys::Restart, _, cx| cx.defer(|cx| crate::handoff::restart(false, cx)))
-            .on_action(|_: &keys::RestartToUpdate, _, cx| cx.defer(|cx| crate::handoff::restart(true, cx)))
             .on_action(cx.listener(|this, _: &keys::OpenExtensions, window, cx| this.open_extensions(window, cx)))
             .on_action(cx.listener(|this, _: &keys::CommandPalette, window, cx| this.toggle_palette(Mode::Commands, window, cx)))
             .on_action(cx.listener(|this, _: &keys::SelectTheme, window, cx| this.toggle_palette(Mode::Themes, window, cx)))
