@@ -24,6 +24,7 @@ pub const CONTEXT: &str = "Palette";
 /// added after them, so it wins.
 const FIELD: &str = "Palette > Input";
 const ROW_H: f32 = 36.;
+/// Rows shown at most; a low window shows fewer.
 const SHOWN: usize = 10;
 /// How far the panel rises as it opens.
 const RISE: f32 = 14.;
@@ -90,7 +91,7 @@ pub struct Row {
     /// Words that find it too (English names while the UI is Turkish, synonyms).
     pub keywords: String,
     pub icon: IconName,
-    pub keys: Option<&'static str>,
+    pub keys: Option<SharedString>,
     /// Two colours (background, accent) drawn as a swatch: themes.
     pub swatch: Option<(Hsla, Hsla)>,
     /// A small note on the right ("current").
@@ -105,8 +106,8 @@ impl Row {
         Row { title: title.into(), keywords: String::new(), icon, keys: None, swatch: None, note: None, preview: None, cmd }
     }
 
-    pub fn keys(mut self, keys: &'static str) -> Self {
-        self.keys = Some(keys);
+    pub fn maybe_keys(mut self, keys: Option<String>) -> Self {
+        self.keys = keys.map(SharedString::from);
         self
     }
 
@@ -140,6 +141,8 @@ pub struct Palette {
     hits: Vec<(usize, Vec<Range<usize>>)>,
     selected: usize,
     scroll: usize,
+    /// Rows that fit the window now.
+    shown: usize,
     clock: Clock,
     appear: Motion,
     pill: Motion,
@@ -183,6 +186,7 @@ impl Palette {
             hits: Vec::new(),
             selected: 0,
             scroll: 0,
+            shown: rows_that_fit(window),
             clock,
             appear,
             pill: Motion::at(springs::SNAPPY, 0.),
@@ -281,8 +285,8 @@ impl Palette {
         let old_scroll = self.scroll;
         if at < self.scroll {
             self.scroll = at;
-        } else if at >= self.scroll + SHOWN {
-            self.scroll = at + 1 - SHOWN;
+        } else if at >= self.scroll + self.shown {
+            self.scroll = at + 1 - self.shown;
         }
         let now = self.clock.now();
         if self.scroll != old_scroll {
@@ -371,6 +375,12 @@ impl Palette {
     }
 }
 
+/// The rows that fit between the palette's field and its footer (about 100 px with their margins).
+fn rows_that_fit(window: &Window) -> usize {
+    let h = f32::from(window.viewport_size().height);
+    (((h * 0.89 - 108.) / ROW_H) as usize).clamp(1, SHOWN)
+}
+
 fn placeholder(mode: Mode) -> &'static str {
     match mode {
         Mode::Commands => t!("Type a command"),
@@ -403,8 +413,13 @@ impl Render for Palette {
         let top = (f32::from(viewport.height) * 0.11).max(10.) - (1. - v) * RISE;
         let pill_y = self.pill.value(now);
 
+        let shown = rows_that_fit(window);
+        if shown != self.shown {
+            self.shown = shown;
+            self.select(self.selected, false, cx);
+        }
         let query = self.query(cx);
-        let end = (self.scroll + SHOWN).min(self.hits.len());
+        let end = (self.scroll + self.shown).min(self.hits.len());
         let mut list = div().relative().h(px(ROW_H * (end - self.scroll) as f32));
         if !self.hits.is_empty() {
             // the selection pill glides under the rows
@@ -460,7 +475,7 @@ impl Render for Palette {
                     .when_some(row.note.clone(), |d, note| {
                         d.child(div().flex_none().px(px(6.)).py(px(1.)).rounded(px(4.)).text_xs().bg(p.tile_bg).text_color(p.text_secondary).child(note))
                     })
-                    .when_some(row.keys, |d, keys| d.child(div().flex_none().text_color(p.text_tertiary).child(kbd_hint(keys))))
+                    .when_some(row.keys.clone(), |d, keys| d.child(div().flex_none().text_color(p.text_tertiary).child(kbd_hint(&keys))))
                     .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                         if this.selected != at {
                             this.select(at, true, cx);
@@ -494,8 +509,8 @@ impl Render for Palette {
             .occlude()
             .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &PalettePageUp, _, cx| this.step(-(SHOWN as isize), cx)))
-            .on_action(cx.listener(|this, _: &PalettePageDown, _, cx| this.step(SHOWN as isize, cx)))
+            .on_action(cx.listener(|this, _: &PalettePageUp, _, cx| this.step(-(this.shown as isize), cx)))
+            .on_action(cx.listener(|this, _: &PalettePageDown, _, cx| this.step(this.shown as isize, cx)))
             .on_action(cx.listener(|this, _: &PaletteRun, window, cx| {
                 let at = this.selected;
                 this.choose(at, window, cx)

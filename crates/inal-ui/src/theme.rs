@@ -105,6 +105,7 @@ pub struct Fonts {
     pub line_height: f32,
     /// The weight of the terminal's plain text (the `font_weight` setting); bold is this much heavier than normal.
     pub mono_weight: f32,
+    pub ligatures: bool,
 }
 
 /// The alpha of `window_bg` and `content_bg` over HyperGlass for rustyfiles' "surface wash" (0..=100), as its
@@ -134,6 +135,9 @@ impl Fonts {
     pub fn from_settings(s: &Settings) -> Self {
         let mut fallbacks: Vec<String> =
             ["Cascadia Mono", "Cascadia Code", "Consolas", "Courier New"].iter().map(|s| s.to_string()).collect();
+        // the Mac's own monospace fonts come after the Windows ones, which are not there
+        #[cfg(target_os = "macos")]
+        fallbacks.extend(["Menlo", "SF Mono", "Monaco"].iter().map(|s| s.to_string()));
         fallbacks.retain(|f| !f.eq_ignore_ascii_case(s.font_family.trim()));
         Self {
             // Inal Sans: Cal Sans UI (renamed), embedded by the app (main.rs)
@@ -147,6 +151,7 @@ impl Fonts {
             mono_size: s.font_size,
             line_height: s.line_height,
             mono_weight: s.font_weight_value(),
+            ligatures: s.font_ligatures,
         }
     }
 
@@ -156,8 +161,7 @@ impl Fonts {
         let weight = FontWeight((weight.0 + self.mono_weight - 400.).clamp(100., 900.));
         Font {
             family: self.mono_family.clone(),
-            // no ligatures in a terminal: `!=` must stay two cells
-            features: FontFeatures::disable_ligatures(),
+            features: if self.ligatures { FontFeatures::default() } else { FontFeatures::disable_ligatures() },
             fallbacks: Some(FontFallbacks::from_fonts(self.mono_fallbacks.clone())),
             weight,
             style,

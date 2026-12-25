@@ -229,12 +229,14 @@ pub fn worth_searching_below(text: &str) -> bool {
 }
 
 /// The nearest folder below `cwd` (breadth first) that holds `rel`, looking into at most `budget` folders. Hidden
-/// folders and build output (`.git`, `target`, `node_modules`) are left out: they are large and hold copies.
+/// folders are left out; build output (`target`, `node_modules`) is large and holds copies, so it is looked into
+/// only after everything else (a program's output under `target\tmp` is still found).
 pub fn find_below(cwd: &Path, rel: &str, budget: usize) -> Option<PathBuf> {
     let rel = rel.strip_prefix(".\\").or_else(|| rel.strip_prefix("./")).unwrap_or(rel);
     let mut queue = std::collections::VecDeque::from([cwd.to_path_buf()]);
+    let mut later = std::collections::VecDeque::new();
     let mut seen = 0;
-    while let Some(dir) = queue.pop_front() {
+    while let Some(dir) = queue.pop_front().or_else(|| later.pop_front()) {
         seen += 1;
         if seen > budget {
             return None;
@@ -249,12 +251,16 @@ pub fn find_below(cwd: &Path, rel: &str, budget: usize) -> Option<PathBuf> {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with('.') || name == "target" || name == "node_modules" {
+            if name.starts_with('.') {
                 continue;
             }
             // (a junction or link to a folder is not followed: it can lead back up)
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                queue.push_back(entry.path());
+                if name == "target" || name == "node_modules" {
+                    later.push_back(entry.path());
+                } else {
+                    queue.push_back(entry.path());
+                }
             }
         }
     }
@@ -265,6 +271,8 @@ pub fn find_below(cwd: &Path, rel: &str, budget: usize) -> Option<PathBuf> {
 mod tests {
     use super::{Candidate, expand_env, find, find_below, resolve_path, worth_searching_below};
 
+    // %VAR% is how Windows writes a variable and LOCALAPPDATA is a Windows one: the test is for Windows only
+    #[cfg(windows)]
     #[test]
     fn environment_variables_in_a_path() {
         let local = std::env::var("LOCALAPPDATA").unwrap();
@@ -282,11 +290,19 @@ mod tests {
         std::fs::create_dir_all(root.join(".git").join("out")).unwrap();
         std::fs::write(root.join(".git").join("out").join("bench.png"), b"").unwrap();
         std::fs::write(deep.join("bench.png"), b"").unwrap();
-        assert_eq!(find_below(&root, "out\\bench.png", 100), Some(deep.join("bench.png")));
+        // the separator of the system the test runs on (a backslash is an ordinary character in a Unix file name)
+        let rel = format!("out{}bench.png", std::path::MAIN_SEPARATOR);
+        assert_eq!(find_below(&root, &rel, 100), Some(deep.join("bench.png")));
         assert_eq!(find_below(&root, "out/missing.png", 100), None);
-        assert_eq!(find_below(&root, "out\\bench.png", 2), None, "the budget ends the walk");
+        assert_eq!(find_below(&root, &rel, 2), None, "the budget ends the walk");
+        // build output is looked into last, but it is looked into
+        let built = root.join("target").join("tmp").join("cards").join("out");
+        std::fs::create_dir_all(&built).unwrap();
+        std::fs::write(built.join("avatar.png"), b"").unwrap();
+        let rel2 = format!("out{0}avatar.png", std::path::MAIN_SEPARATOR);
+        assert_eq!(find_below(&root, &rel2, 100), Some(built.join("avatar.png")));
         let _ = std::fs::remove_dir_all(&root);
-        assert!(worth_searching_below("threads-1.3\\out\\bench.png"));
+        assert!(worth_searching_below(&format!("threads-1.3{0}out{0}bench.png", std::path::MAIN_SEPARATOR)));
         assert!(!worth_searching_below("Cargo.toml"));
         assert!(!worth_searching_below("C:\\x\\y.txt"));
         assert!(!worth_searching_below("..\\x\\y.txt"));

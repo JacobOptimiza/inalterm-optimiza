@@ -32,14 +32,16 @@ try {
         if($Equilibrado -and $scheme){powercfg /setactive SCHEME_BALANCED}
         cargo build --locked --release -p inalterm
         if($LASTEXITCODE){throw 'Falló la compilación'}
-        cargo test --locked --release --workspace --lib
+        cargo test --locked --release --workspace
         if($LASTEXITCODE){throw 'Fallaron las pruebas'}
     } finally {if($Equilibrado -and $scheme){powercfg /setactive $scheme}}
     $bin="$env:CARGO_TARGET_DIR\release\inalterm.exe"
     $profileDir=New-Item -ItemType Directory "$env:TEMP\inal-check-$([guid]::NewGuid())"
     $previous=$env:INALTERM_CONFIG_DIR
+    $previousNoHost=$env:INALTERM_NO_HOST
     try{
         $env:INALTERM_CONFIG_DIR=$profileDir.FullName
+        $env:INALTERM_NO_HOST='1'
         Copy-Item "$env:APPDATA/inalterm/settings.toml","$env:APPDATA/inalterm/themes" $profileDir.FullName -Recurse
         $proc=Start-Process -FilePath $bin -WindowStyle Hidden -ArgumentList ('--cwd "'+$profileDir.FullName+'"') -PassThru
         if(!('Compact.Window' -as [type])){ & "$PSScriptRoot/Ventana.ps1" }
@@ -53,6 +55,6 @@ try {
         Start-Sleep 2
         if(![Compact.Window]::PostMessageW($handle,16,0,0)){throw 'No se pudo cerrar la ventana aislada'}
         if(!$proc.WaitForExit(30000)){throw 'La ventana de prueba sigue abierta'}
-    } finally {$env:INALTERM_CONFIG_DIR=$previous}
+    } finally {$env:INALTERM_CONFIG_DIR=$previous;$env:INALTERM_NO_HOST=$previousNoHost}
     if(!$SoloPrueba){& "$PSScriptRoot/Instalar.ps1" -Version $v -Bin $bin}
 } finally {Pop-Location}

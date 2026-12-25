@@ -177,6 +177,7 @@ pub struct Spawned {
     /// Write end of the input.
     pub input: Owned,
     pub process: Owned,
+    pub pid: u32,
 }
 
 /// A command line the way the C runtime splits it: the program quoted when it has spaces, each argument quoted and
@@ -323,18 +324,108 @@ pub fn spawn(cmdline: &str, cwd: Option<&Path>, env: &[u16], cols: u16, rows: u1
         if let Some(release) = api.release {
             let _ = release(hpc);
         }
-        Ok(Spawned { console, output, input, process: Owned(pi.hProcess) })
+        Ok(Spawned { console, output, input, process: Owned(pi.hProcess), pid: pi.dwProcessId })
     }
+}
+
+/// Every running process: (id, parent id, exe name).
+type Processes = std::sync::Arc<Vec<(u32, u32, String)>>;
+
+/// The running processes, listed again only when the last list is older than `max_age`. The terminals share it: listing
+/// them is slow, and slower still when every tab does it at once.
+fn processes(max_age: std::time::Duration) -> Option<Processes> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, Processes)>> = std::sync::Mutex::new(None);
+    // held while listing, so tabs that ask meanwhile wait for this list instead of making their own
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, procs)) = &*last
+        && at.elapsed() < max_age
+    {
+        return Some(procs.clone());
+    }
+    let at = std::time::Instant::now();
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let _guard = Owned(snap);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut procs = Vec::new();
+    if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
+        loop {
+            let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            procs.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
+            if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    let procs = Processes::new(procs);
+    *last = Some((at, procs.clone()));
+    Some(procs)
+}
+
+/// Returns the display name of the deepest foreground child process running under `root_pid` (excluding
+/// `conhost.exe` / `OpenConsole.exe` / `wslhost.exe`), or `None` when the shell is idle with no child process.
+/// The list of processes it looks in is at most `max_age` old.
+pub fn foreground_child_name(root_pid: u32, max_age: std::time::Duration) -> Option<String> {
+    if root_pid == 0 {
+        return None;
+    }
+    let procs = processes(max_age)?;
+    // Pick the direct child of `root_pid` (excluding console infrastructure). Only descend further when the
+    // direct child is itself a shell/launcher wrapper (cmd.exe, pwsh.exe, etc.), so background helper/MCP
+    // subprocesses spawned by an agent never hijack the tab title.
+    let mut current = root_pid;
+    let mut visited = std::collections::HashSet::from([root_pid]);
+    let mut chosen: Option<String> = None;
+    for _ in 0..4 {
+        let mut next_pid: Option<(u32, String)> = None;
+        for (pid, ppid, name) in procs.iter() {
+            if *ppid == current && visited.insert(*pid) {
+                let lower = name.to_ascii_lowercase();
+                if matches!(lower.as_str(), "conhost.exe" | "openconsole.exe" | "wslhost.exe") {
+                    continue;
+                }
+                next_pid = Some((*pid, name.clone()));
+                break;
+            }
+        }
+        let Some((pid, name)) = next_pid else { break };
+        chosen = Some(crate::proc_title::pretty_process_name(&name));
+        let lower = name.to_ascii_lowercase();
+        let is_wrapper = matches!(
+            lower.as_str(),
+            "cmd.exe" | "pwsh.exe" | "powershell.exe" | "bash.exe" | "sh.exe"
+        );
+        if !is_wrapper {
+            break;
+        }
+        current = pid;
+    }
+    chosen
 }
 
 #[cfg(test)]
 mod tests {
     use super::command_line;
+    use crate::proc_title::pretty_process_name;
 
     #[test]
     fn command_lines_quote_as_the_c_runtime_reads_them() {
         assert_eq!(command_line("cmd.exe", &[]), "cmd.exe");
         assert_eq!(command_line(r"C:\Program Files\PowerShell\7\pwsh.exe", &["-NoLogo".into()]), r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo"#);
         assert_eq!(command_line("x", &["a b".into(), "".into(), r#"q"t"#.into(), r"C:\dir\".into(), r"C:\a b\".into()]), r#"x "a b" "" q\"t C:\dir\ "C:\a b\\""#);
+    }
+
+    #[test]
+    fn pretty_names_map_common_cli_tools() {
+        assert_eq!(pretty_process_name("agy.exe"), "Antigravity");
+        assert_eq!(pretty_process_name("claude.exe"), "Claude");
+        assert_eq!(pretty_process_name("nvim.EXE"), "Neovim");
+        assert_eq!(pretty_process_name("python.exe"), "python");
     }
 }

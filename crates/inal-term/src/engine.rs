@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
@@ -22,15 +22,23 @@ pub use self::unix::Io;
 
 /// What the engine tells the view.
 pub enum EngineEvent {
+    /// This many lines dropped off the top of a full history: line numbers kept from before move up by as many.
+    LinesDropped(usize),
     Term(Event),
     /// The shell reported its working folder (OSC 7 / OSC 9;9).
     Cwd(PathBuf),
+    /// The shell reported a Unix working folder that does not map to a Windows drive (e.g. `/home/kali` in WSL).
+    LinuxCwd(String),
     /// OSC 9 / OSC 777 notification.
     Notify { title: String, body: String },
+    /// OSC 9;4 progress bar state.
+    Progress(crate::osc::ProgressState),
     /// OSC 7501 program status report.
     Status(crate::status::Report),
-    /// OSC 133;A: a prompt started (ends `working` and `blocked` status records).
-    Prompt,
+    /// OSC 133;A/B/C/D semantic prompt mark with the cursor's `(abs_line, col)` at that point.
+    Shell { mark: crate::osc::ShellMark, abs_line: usize, col: usize },
+    /// CSI 2 J or CSI 3 J cleared the screen.
+    ClearScreen,
 }
 
 /// What the view and the PTY reader share.
@@ -49,6 +57,8 @@ pub struct Shared {
     /// A session's earlier output is being replayed (a window attached): its queries were answered long ago and its
     /// bells rang, so neither happens again.
     pub replaying: AtomicBool,
+    /// The history's size limit (the scrollback setting): once it is full, lines drop off the top (0: not tracked).
+    pub history_limit: AtomicUsize,
 }
 
 /// Sends the terminal's events to the view; cloned into the `Term` and the PTY loop. With `Shared` (Windows), replies
@@ -80,6 +90,46 @@ impl EventListener for Listener {
 /// The answer to XTVERSION (`CSI > q`): `DCS > | name version ST`.
 pub fn xtversion() -> String {
     format!("\x1bP>|inalterm {}\x1b\\", env!("CARGO_PKG_VERSION"))
+}
+
+/// Runs `advance` (the parser on some output) and tells how many lines it pushed off the top of a full history, so
+/// that line numbers kept from before (the command marks) can move up by as many. alacritty keeps no count of them:
+/// the rows at the top of the screen are looked for in the history afterwards, near as many rows up as the output had
+/// line feeds. 0 when the history was not full (`limit` is its size; 0 turns this off) or on the alternate screen.
+pub(crate) fn advance_counting_drops<T: EventListener>(t: &mut Term<T>, limit: usize, line_feeds: usize, advance: impl FnOnce(&mut Term<T>)) -> usize {
+    use alacritty_terminal::grid::Row;
+    use alacritty_terminal::index::Line;
+    use alacritty_terminal::term::TermMode;
+    use alacritty_terminal::term::cell::Cell;
+    let before = t.grid().history_size();
+    if limit == 0 || line_feeds == 0 || before < limit || t.mode().contains(TermMode::ALT_SCREEN) {
+        advance(t);
+        return 0;
+    }
+    // a few rows from the top of the screen that hold something (empty rows match anywhere)
+    let screen = t.grid().screen_lines();
+    let marks: Vec<(usize, Row<Cell>)> = (0..screen)
+        .map(|i| (i, t.grid()[Line(i as i32)].clone()))
+        .filter(|(_, r)| r.into_iter().any(|c| c.c != ' ' && c.c != '\0'))
+        .take(4)
+        .collect();
+    advance(t);
+    if marks.is_empty() || t.mode().contains(TermMode::ALT_SCREEN) {
+        return 0;
+    }
+    let g = t.grid();
+    let after = g.history_size();
+    // pushed up by `s` rows: each marked row is now `s` rows higher (those still on the screen may have been redrawn)
+    let fits = |s: usize| {
+        let gone: Vec<&(usize, Row<Cell>)> = marks.iter().filter(|(i, _)| *i < s).collect();
+        // (a row pushed further up than the history reaches is gone: it cannot be compared)
+        !gone.is_empty() && gone.iter().all(|(i, r)| s - i <= after && g[Line(*i as i32 - s as i32)] == *r)
+    };
+    let scrolled = (0..=64usize).flat_map(|d| [line_feeds.saturating_sub(d), line_feeds + d]).find(|s| *s > 0 && fits(*s));
+    // more output than the history holds pushes every marked row out of it, so none is left to compare: that much
+    // output scrolls, one row a line feed
+    let scrolled = scrolled.or_else(|| marks.iter().all(|(i, _)| line_feeds.saturating_sub(*i) > after).then_some(line_feeds));
+    scrolled.map_or(0, |s| s.saturating_sub(after.saturating_sub(before)))
 }
 
 /// The terminal's options: scrollback, cursor, the kitty keyboard protocol on, OSC 52 copy only (never read).
@@ -135,7 +185,7 @@ impl Engine {
         theme: Option<inal_ui::TerminalColors>,
     ) -> io::Result<(Engine, UnboundedReceiver<EngineEvent>)> {
         let (tx, rx) = unbounded();
-        let shared = Arc::new(Shared { theme: Mutex::new(theme), cell_px: Mutex::new(cell_px), ..Default::default() });
+        let shared = Arc::new(Shared { theme: Mutex::new(theme), cell_px: Mutex::new(cell_px), history_limit: AtomicUsize::new(launch.scrollback), ..Default::default() });
         let listener = Listener(tx.clone(), cfg!(windows).then(|| shared.clone()));
         let config = config(launch.scrollback, launch.cursor);
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
@@ -155,7 +205,7 @@ impl Engine {
         theme: Option<inal_ui::TerminalColors>,
     ) -> io::Result<(Engine, UnboundedReceiver<EngineEvent>)> {
         let (tx, rx) = unbounded();
-        let shared = Arc::new(Shared { theme: Mutex::new(theme), cell_px: Mutex::new(cell_px), ..Default::default() });
+        let shared = Arc::new(Shared { theme: Mutex::new(theme), cell_px: Mutex::new(cell_px), history_limit: AtomicUsize::new(scrollback), ..Default::default() });
         let listener = Listener(tx.clone(), Some(shared.clone()));
         let term = Arc::new(FairMutex::new(Term::new(config(scrollback, cursor), &size, listener.clone())));
         let io = Io::attach(session, size, term.clone(), listener, tx, shared.clone())?;
@@ -165,6 +215,17 @@ impl Engine {
     /// This terminal's session in the session host, as a layout saves it (`None` when the shell runs in this process).
     pub fn session(&self) -> Option<String> {
         self.io.session()
+    }
+
+    /// PID of the shell process (0 if unknown).
+    pub fn shell_pid(&self) -> u32 {
+        self.io.shell_pid()
+    }
+
+    /// Foreground process group ID of the PTY when different from the shell's own group (Unix only).
+    #[cfg(unix)]
+    pub fn foreground_pgrp(&self) -> Option<u32> {
+        self.io.foreground_pgrp()
     }
 
     /// Leaves the session running in the host for `keep_secs` for another window to take over; dropping the engine
@@ -243,7 +304,7 @@ mod win {
 
     /// Where the shell runs: a pseudoconsole of this process, or a session of the session host.
     pub enum Io {
-        Local { console: Console, input: Sender<Cow<'static, [u8]>> },
+        Local { console: Console, input: Sender<Cow<'static, [u8]>>, pid: u32 },
         Remote { remote: Arc<Remote>, out: Sender<ToHost>, detached: AtomicBool },
     }
 
@@ -483,7 +544,7 @@ mod win {
                 .name("inalterm-pty-read".into())
                 .spawn(move || read_loop(source, None, term, listener, tx, shared, write))?;
 
-            Ok(Io::Local { console: spawned.console, input: in_tx })
+            Ok(Io::Local { console: spawned.console, input: in_tx, pid: spawned.pid })
         }
 
         pub fn write(&self, bytes: Cow<'static, [u8]>) {
@@ -510,6 +571,13 @@ mod win {
             match self {
                 Io::Local { .. } => None,
                 Io::Remote { remote, .. } => Some(remote.session_ref()),
+            }
+        }
+
+        pub fn shell_pid(&self) -> u32 {
+            match self {
+                Io::Local { pid, .. } => *pid,
+                Io::Remote { remote, .. } => remote.pid,
             }
         }
 
@@ -603,20 +671,30 @@ mod win {
         let mut raw_log = std::env::var_os("INALTERM_PTY_LOG")
             .and_then(|p| std::fs::OpenOptions::new().append(true).create(true).open(p).ok());
 
-        let found = |found: Found, quiet: bool| match found {
+        let mut shell_marks: Vec<(usize, crate::osc::ShellMark)> = Vec::new();
+        let found = |found: Found, offset: usize, quiet: bool, marks: &mut Vec<(usize, crate::osc::ShellMark)>| match found {
             Found::Cwd(path) => {
                 let _ = tx.unbounded_send(EngineEvent::Cwd(path));
+            }
+            Found::LinuxCwd(path) => {
+                let _ = tx.unbounded_send(EngineEvent::LinuxCwd(path));
             }
             Found::Notify { title, body } => {
                 if !quiet {
                     let _ = tx.unbounded_send(EngineEvent::Notify { title, body });
                 }
             }
+            Found::Progress(state) => {
+                let _ = tx.unbounded_send(EngineEvent::Progress(state));
+            }
             Found::Status(r) => {
                 let _ = tx.unbounded_send(EngineEvent::Status(r));
             }
-            Found::Prompt => {
-                let _ = tx.unbounded_send(EngineEvent::Prompt);
+            Found::Shell(mark) => {
+                marks.push((offset, mark));
+            }
+            Found::ClearScreen => {
+                let _ = tx.unbounded_send(EngineEvent::ClearScreen);
             }
             Found::Win32Input(on) => shared.win32_input.store(on, Ordering::Relaxed),
             // answered before the parser's replies of this chunk: a program sends these before its DA1
@@ -632,11 +710,42 @@ mod win {
             }
         };
 
+        // a piece of output, telling the view how many lines fell off a full history meanwhile (before any mark after it)
+        let advance_part = |parser: &mut Processor, t: &mut Term<Listener>, part: &[u8]| {
+            let limit = shared.history_limit.load(Ordering::Relaxed);
+            let line_feeds = part.iter().filter(|b| **b == b'\n').count();
+            let dropped = super::advance_counting_drops(t, limit, line_feeds, |t| parser.advance(t, part));
+            if dropped > 0 {
+                let _ = tx.unbounded_send(EngineEvent::LinesDropped(dropped));
+            }
+        };
+        let advance_with_marks = |parser: &mut Processor, t: &mut Term<Listener>, data: &[u8], marks: &mut Vec<(usize, crate::osc::ShellMark)>| {
+            if marks.is_empty() {
+                advance_part(parser, t, data);
+                return;
+            }
+            let mut prev = 0usize;
+            for (end_idx, mark) in marks.drain(..) {
+                let end = (end_idx + 1).min(data.len());
+                if end > prev {
+                    advance_part(parser, t, &data[prev..end]);
+                    prev = end;
+                }
+                let grid = t.grid();
+                let abs_line = (grid.history_size() as i32 + grid.cursor.point.line.0).max(0) as usize;
+                let col = grid.cursor.point.column.0;
+                let _ = tx.unbounded_send(EngineEvent::Shell { mark, abs_line, col });
+            }
+            if prev < data.len() {
+                advance_part(parser, t, &data[prev..]);
+            }
+        };
+
         if let Some(replay) = replay {
             shared.replaying.store(true, Ordering::Relaxed);
-            scanner.feed(&replay, |f| found(f, true));
+            scanner.feed_with_offset(&replay, |f, off| found(f, off, true, &mut shell_marks));
             let mut t = term.lock();
-            parser.advance(&mut *t, &replay);
+            advance_with_marks(&mut parser, &mut t, &replay, &mut shell_marks);
             if parser.sync_bytes_count() > 0 {
                 parser.stop_sync(&mut *t);
             }
@@ -660,12 +769,12 @@ mod win {
                     if let Some(f) = &mut raw_log {
                         let _ = std::io::Write::write_all(f, &chunk);
                     }
-                    scanner.feed(&chunk, |f| found(f, false));
+                    scanner.feed_with_offset(&chunk, |f, off| found(f, off, false, &mut shell_marks));
                     let held_before = parser.sync_bytes_count();
                     let asked = Instant::now();
                     let mut t = term.lock();
                     let got = Instant::now();
-                    parser.advance(&mut *t, &chunk);
+                    advance_with_marks(&mut parser, &mut t, &chunk, &mut shell_marks);
                     send_replies(&t, &shared, &write);
                     drop(t);
                     let held = parser.sync_bytes_count();
@@ -717,7 +826,8 @@ mod unix {
     use std::borrow::Cow;
     use std::collections::HashMap;
     use std::io::{self, Read};
-    use std::sync::Arc;
+    use std::os::fd::{AsRawFd, RawFd};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use alacritty_terminal::event::{OnResize, WindowSize};
     use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
@@ -728,10 +838,17 @@ mod unix {
     use polling::{Event as PollEvent, PollMode, Poller};
 
     use super::{EngineEvent, GridSize, Launch, Listener, window_size};
-    use crate::osc::OscScanner;
+    use crate::osc::{Found, OscScanner};
+
+    unsafe extern "C" {
+        fn tcgetpgrp(fd: std::ffi::c_int) -> i32;
+        fn getpgid(pid: i32) -> i32;
+    }
 
     pub struct Io {
         sender: EventLoopSender,
+        shell_pid: u32,
+        pty_fd: Arc<Mutex<Option<RawFd>>>,
     }
 
     impl Io {
@@ -753,11 +870,18 @@ mod unix {
                 env,
             };
             let pty = tty::new(&options, window_size(size, cell_px), 0)?;
-            let pty = TeePty { inner: TeeReader { pty, scanner: OscScanner::new(), tx } };
+            let shell_pid = pty.child().id();
+            let pty_fd = Arc::new(Mutex::new(Some(pty.file().as_raw_fd())));
+            let reply_tx = Arc::new(OnceLock::<EventLoopSender>::new());
+            let pty = TeePty {
+                inner: TeeReader { pty, scanner: OscScanner::new(), tx, reply_tx: reply_tx.clone() },
+                pty_fd: pty_fd.clone(),
+            };
             let event_loop = EventLoop::new(term, listener, pty, true, false)?;
             let sender = event_loop.channel();
+            let _ = reply_tx.set(sender.clone());
             event_loop.spawn();
-            Ok(Io { sender })
+            Ok(Io { sender, shell_pid, pty_fd })
         }
 
         pub fn write(&self, bytes: Cow<'static, [u8]>) {
@@ -776,31 +900,89 @@ mod unix {
             None
         }
 
+        pub fn shell_pid(&self) -> u32 {
+            self.shell_pid
+        }
+
+        pub fn foreground_pgrp(&self) -> Option<u32> {
+            let fd = (*self.pty_fd.lock().ok()?)?;
+            let pgrp = unsafe { tcgetpgrp(fd) };
+            if pgrp <= 0 {
+                return None;
+            }
+            let shell_pgrp = unsafe { getpgid(self.shell_pid as i32) };
+            if pgrp as u32 == self.shell_pid || (shell_pgrp > 0 && pgrp == shell_pgrp) {
+                return None;
+            }
+            Some(pgrp as u32)
+        }
+
         pub fn detach(&self, _keep_secs: u32) -> bool {
             false
         }
     }
 
-    /// The PTY with its output read through an [`OscScanner`]: the folder reports go to the view, the bytes go on to
-    /// the parser unchanged.
+    /// The PTY with its output read through an [`OscScanner`]: folder, notification, progress, status, and shell
+    /// marks go to the view, the bytes go on to the parser unchanged.
     struct TeePty {
         inner: TeeReader,
+        pty_fd: Arc<Mutex<Option<RawFd>>>,
+    }
+
+    impl Drop for TeePty {
+        fn drop(&mut self) {
+            if let Ok(mut fd) = self.pty_fd.lock() {
+                *fd = None;
+            }
+        }
     }
 
     struct TeeReader {
         pty: tty::Pty,
         scanner: OscScanner,
         tx: UnboundedSender<EngineEvent>,
+        reply_tx: Arc<OnceLock<EventLoopSender>>,
     }
 
     impl Read for TeeReader {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let n = self.pty.reader().read(buf)?;
             let tx = &self.tx;
-            self.scanner.feed(&buf[..n], |found| {
-                if let crate::osc::Found::Cwd(path) = found {
+            let reply_tx = &self.reply_tx;
+            self.scanner.feed(&buf[..n], |found| match found {
+                Found::Cwd(path) => {
                     let _ = tx.unbounded_send(EngineEvent::Cwd(path));
                 }
+                Found::LinuxCwd(path) => {
+                    let _ = tx.unbounded_send(EngineEvent::LinuxCwd(path));
+                }
+                Found::Notify { title, body } => {
+                    let _ = tx.unbounded_send(EngineEvent::Notify { title, body });
+                }
+                Found::Progress(state) => {
+                    let _ = tx.unbounded_send(EngineEvent::Progress(state));
+                }
+                Found::Status(r) => {
+                    let _ = tx.unbounded_send(EngineEvent::Status(r));
+                }
+                Found::Shell(mark) => {
+                    // Never lock `term` here: alacritty's event loop holds the FairMutex across reads.
+                    let _ = tx.unbounded_send(EngineEvent::Shell { mark, abs_line: usize::MAX, col: 0 });
+                }
+                Found::ClearScreen => {
+                    let _ = tx.unbounded_send(EngineEvent::ClearScreen);
+                }
+                Found::XtVersion => {
+                    if let Some(s) = reply_tx.get() {
+                        let _ = s.send(Msg::Input(Cow::Owned(super::xtversion().into_bytes())));
+                    }
+                }
+                Found::StatusQuery => {
+                    if let Some(s) = reply_tx.get() {
+                        let _ = s.send(Msg::Input(Cow::Borrowed(crate::status::QUERY_REPLY.as_bytes())));
+                    }
+                }
+                Found::Win32Input(_) => {}
             });
             Ok(n)
         }
@@ -1039,5 +1221,53 @@ mod tests {
         assert!(ended, "the end was reported");
         assert_eq!(code, Some(7));
         assert!(grid_text(&engine, 80, 24).contains("last-words"));
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::term::{Config, Term};
+    use alacritty_terminal::vte::ansi::Processor;
+
+    use super::{GridSize, advance_counting_drops};
+
+    fn term(history: usize) -> (Term<VoidListener>, Processor) {
+        let config = Config { scrolling_history: history, ..Config::default() };
+        (Term::new(config, &GridSize { cols: 20, rows: 5 }, VoidListener), Processor::new())
+    }
+
+    fn feed(t: &mut Term<VoidListener>, p: &mut Processor, limit: usize, text: &str) -> usize {
+        let bytes = text.as_bytes();
+        let feeds = bytes.iter().filter(|b| **b == b'\n').count();
+        advance_counting_drops(t, limit, feeds, |t| p.advance(t, bytes))
+    }
+
+    fn lines(from: usize, to: usize) -> String {
+        (from..to).map(|i| format!("line {i}\r\n")).collect()
+    }
+
+    #[test]
+    fn lines_off_a_full_history_are_counted() {
+        let (mut t, mut p) = term(10);
+        // 5 rows on screen + 10 in the history hold 15 lines: nothing drops yet
+        assert_eq!(feed(&mut t, &mut p, 10, &lines(0, 14)), 0);
+        assert_eq!(t.grid().history_size(), 10);
+        assert_eq!(feed(&mut t, &mut p, 10, &lines(14, 17)), 3);
+        assert_eq!(feed(&mut t, &mut p, 10, &lines(17, 40)), 23);
+    }
+
+    #[test]
+    fn nothing_is_counted_while_the_history_has_room_or_nothing_scrolls() {
+        let (mut t, mut p) = term(100);
+        assert_eq!(feed(&mut t, &mut p, 100, &lines(0, 30)), 0);
+        let (mut t, mut p) = term(10);
+        feed(&mut t, &mut p, 10, &lines(0, 20));
+        // the same prompt written again in place (cursor moves, no scroll): its row is also in the history
+        let same = "\x1b[1;1Hline 19\r\n\x1b[1;1Hline 19\r\n";
+        assert_eq!(feed(&mut t, &mut p, 10, same), 0);
+        // the alternate screen has no history
+        assert_eq!(feed(&mut t, &mut p, 10, &format!("\x1b[?1049h{}", lines(0, 30))), 0);
     }
 }

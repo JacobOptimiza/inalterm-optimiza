@@ -27,6 +27,7 @@ mod layout;
 mod links;
 mod mouse;
 mod osc;
+mod proc_title;
 pub mod replay;
 mod shells;
 mod status;
@@ -36,8 +37,10 @@ mod vt_tests;
 
 use std::path::PathBuf;
 
-pub use shells::{ShellProfile, detect_shells, pick_shell};
-pub use view::TerminalView;
+pub use osc::ProgressState;
+pub use osc::ShellMark;
+pub use shells::{ShellProfile, detect_shells, install_wsl_integration, pick_shell};
+pub use view::{TerminalView, format_duration};
 pub use clip::paste_dir;
 
 /// Terminal actions, for the command palette and key bindings ("Terminal" key context). The usual keys (ctrl-shift-c,
@@ -57,6 +60,14 @@ pub mod actions {
             SelectAll,
             ScrollToTop,
             ScrollToBottom,
+            /// Jumps to the previous shell prompt (OSC 133).
+            PrevPrompt,
+            /// Jumps to the next shell prompt (OSC 133).
+            NextPrompt,
+            /// Copies the output of the last shell command (OSC 133).
+            CopyLastOutput,
+            /// Exports the terminal scrollback to a log file.
+            ExportOutput,
             /// Starts the shell again.
             Restart,
         ]
@@ -64,9 +75,10 @@ pub mod actions {
 }
 
 /// Claude Code's working mark, one frame after another: it grows from a dot to a full star and back, as Claude Code
-/// draws it in a title. `frame` counts from any start.
+/// draws it in a title. `frame` counts from any start. Without U+2733, the one star of the set that is also an emoji:
+/// Windows draws it as a green square, whatever the text colour.
 pub fn sparkle(frame: u64) -> &'static str {
-    const FRAMES: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
+    const FRAMES: [&str; 8] = ["·", "✢", "✶", "✻", "✽", "✻", "✶", "✢"];
     FRAMES[(frame % FRAMES.len() as u64) as usize]
 }
 
@@ -95,6 +107,8 @@ pub struct SpawnOptions {
     pub attach: Option<String>,
     /// A name the user gave the tab (kept in place of the program's title).
     pub name: Option<String>,
+    /// Optional accent colour tag set by the user for this tab.
+    pub tab_color: Option<gpui_kit::Hsla>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,8 +124,18 @@ pub enum TerminalEvent {
     Notify { title: String, body: String },
     /// The program's status (OSC 7501) changed: see `TerminalView::activity`.
     StatusChanged,
+    /// The OSC 9;4 progress bar state changed: see `TerminalView::progress`.
+    ProgressChanged,
+    /// A shell command finished (OSC 133;D) with an optional exit code.
+    CommandFinished(Option<i32>),
+    /// Scrollback was exported to this log file path.
+    Exported(PathBuf),
     /// The user ctrl-clicked a path in the output.
     OpenPath(PathBuf),
+    /// A new shell prompt started (OSC 133;A).
+    Prompt,
+    /// Right-click in the terminal when `Settings::right_click_menu` is enabled (window coordinates).
+    ContextMenu(gpui_kit::Point<gpui_kit::Pixels>),
 }
 
 /// What a terminal's tab shows about the program in it.

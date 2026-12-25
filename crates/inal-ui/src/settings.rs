@@ -3,6 +3,8 @@
 //!
 //! The look keys ("theme", "backdrop", "animations") say "inherit" to follow rustyfiles' settings.
 
+use std::collections::BTreeMap;
+
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +12,22 @@ use crate::look::rf_settings::{Animations, Backdrop, ThemePref};
 use crate::look::resolve::Overrides;
 
 pub const INHERIT: &str = "inherit";
+
+/// A user-defined shell profile in `settings.toml` (`[[shells]]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomShell {
+    /// Display name shown in menus, palette and Settings (e.g. "Nushell", "Dev SSH").
+    pub name: String,
+    /// Executable path or command name on PATH (e.g. "nu", "C:\\Program Files\\...\\bash.exe").
+    pub program: String,
+    /// Optional command-line arguments passed to `program`.
+    pub args: Vec<String>,
+    /// Optional starting folder for tabs opened with this profile.
+    pub cwd: String,
+    /// Optional icon hint: "powershell", "cmd", "git", "linux", or "shell".
+    pub icon: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -56,7 +74,48 @@ pub struct Settings {
     pub accent: String,
     /// How much colour lies over a see-through backdrop, 0..=100 (rustyfiles' "surface wash"); -1 follows rustyfiles.
     pub tint: i32,
+    /// Custom keybindings: action id -> GPUI keystroke (e.g. "new_tab" -> "ctrl-t"); empty string unbinds.
+    pub keybindings: BTreeMap<String, String>,
+    /// Notification sound preset: "off", "chime", "ping", "bell" or "system".
+    pub notification_sound: String,
+    /// Play a sound when an agent finishes a task (OSC 7501 done/error).
+    pub sound_on_done: bool,
+    /// Play a sound when an agent waits for input or approval (OSC 7501 blocked).
+    pub sound_on_waiting: bool,
+    /// Play a sound on terminal bell or notification (BEL / OSC 9 / 777 / 99).
+    pub sound_on_notify: bool,
+    /// Only play notification sounds when the window or tab is not active.
+    pub sound_only_background: bool,
+    /// Show a context menu on right-click in the terminal; off (the default) copies the selection or pastes, as Windows
+    /// Terminal does.
+    pub right_click_menu: bool,
+    /// Ask for confirmation before closing a tab with a running process or active agent.
+    pub confirm_close_busy: bool,
+    /// Let Ctrl+A select the command line in Unix/WSL shells too (off sends Ctrl+A as start of line).
+    pub ctrl_a_selects_line: bool,
+    /// Enable coding font ligatures (`=>`, `!=`, `->`) in the terminal.
+    pub font_ligatures: bool,
+    /// Tab titles follow the tab: the running command, a title the program set, else the working folder's name. Off: an
+    /// idle tab shows the shell's own title, as before (the switch the maintainer asked for with PR 38).
+    pub dynamic_tab_titles: bool,
+    /// Inner horizontal padding around the terminal grid in pixels (4..=36; default 12).
+    pub padding: u16,
+    /// Starting folder for new tabs: "active" (current tab's folder) or "home" (user home folder).
+    pub new_tab_dir: String,
+    /// The drop-down window: a system-wide shortcut shows and hides a terminal over the top half of the screen (Windows).
+    pub quake: bool,
+    /// Its shortcut, spelled as in `keybindings`; "`" is the key left of 1 on every layout.
+    pub quake_key: String,
+    /// User-defined shell profiles (`[[shells]]` in `settings.toml`).
+    pub shells: Vec<CustomShell>,
 }
+
+/// The terminal's default font. Cascadia Mono ships with Windows Terminal; a Mac has none of the Windows fonts, and a
+/// missing family falls back to a proportional font that spreads the grid out, so the Mac starts on Menlo (always there).
+#[cfg(target_os = "macos")]
+pub const DEFAULT_MONO_FONT: &str = "Menlo";
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_MONO_FONT: &str = "Cascadia Mono";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -65,7 +124,7 @@ impl Default for Settings {
             backdrop: INHERIT.into(),
             animations: INHERIT.into(),
             language: INHERIT.into(),
-            font_family: "Cascadia Mono".into(),
+            font_family: DEFAULT_MONO_FONT.into(),
             font_size: 13.0,
             line_height: 1.3,
             font_weight: "normal".into(),
@@ -83,6 +142,22 @@ impl Default for Settings {
             zed_icon_theme: String::new(),
             accent: String::new(),
             tint: -1,
+            keybindings: BTreeMap::new(),
+            notification_sound: "inalterm".into(),
+            sound_on_done: true,
+            sound_on_waiting: true,
+            sound_on_notify: true,
+            sound_only_background: true,
+            right_click_menu: false,
+            confirm_close_busy: true,
+            ctrl_a_selects_line: false,
+            font_ligatures: false,
+            dynamic_tab_titles: true,
+            padding: 12,
+            new_tab_dir: "active".into(),
+            quake: false,
+            quake_key: "win-`".into(),
+            shells: Vec::new(),
         }
     }
 }
@@ -122,6 +197,15 @@ impl Settings {
         if self.font_family.trim().is_empty() {
             self.font_family = d.font_family;
         }
+        self.keybindings.retain(|k, _| !k.trim().is_empty());
+        if !matches!(self.notification_sound.as_str(), "off" | "inalterm" | "chime" | "ping" | "bell" | "system") {
+            self.notification_sound = d.notification_sound;
+        }
+        self.padding = self.padding.clamp(4, 36);
+        if !matches!(self.new_tab_dir.as_str(), "active" | "home") {
+            self.new_tab_dir = d.new_tab_dir;
+        }
+        self.shells.retain(|s| !s.program.trim().is_empty());
         self
     }
 
@@ -167,7 +251,13 @@ impl Settings {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        crate::paths::write_atomic(&crate::paths::settings_file(), self.to_toml().as_bytes())
+        let path = crate::paths::settings_file();
+        // a file with a typo was never read: keep it, or everything the user set in it is gone
+        if let Some(Err(e)) = Settings::load() {
+            log::warn!("settings.toml could not be read ({e}): kept as settings.toml.bak");
+            std::fs::copy(&path, path.with_extension("toml.bak"))?;
+        }
+        crate::paths::write_atomic(&path, self.to_toml().as_bytes())
     }
 
     /// The look keys as overrides of rustyfiles' settings.
@@ -250,6 +340,28 @@ mod tests {
     fn font_weights() {
         let w = |v: &str| Settings { font_weight: v.into(), ..Default::default() }.font_weight_value();
         assert_eq!((w("Bold"), w("semibold"), w("normal"), w("650"), w("5000"), w("x")), (700., 600., 400., 650., 900., 400.));
+    }
+
+    #[test]
+    fn custom_shells_round_trip() {
+        let toml = r#"
+[[shells]]
+name = "My Nu"
+program = "nu"
+args = ["--login"]
+cwd = "C:\\work"
+icon = "shell"
+
+[[shells]]
+name = "Empty ignored"
+program = "   "
+"#;
+        let s = Settings::parse(toml).unwrap();
+        assert_eq!(s.shells.len(), 1);
+        assert_eq!(s.shells[0].name, "My Nu");
+        assert_eq!(s.shells[0].program, "nu");
+        assert_eq!(s.shells[0].args, vec!["--login"]);
+        assert_eq!(s.shells[0].cwd, r"C:\work");
     }
 
     #[test]

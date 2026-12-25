@@ -11,9 +11,13 @@ mod i18n_tr;
 mod items;
 mod keys;
 mod palette;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod quake;
 mod settings_page;
 mod shells;
+mod sound;
 mod state;
+mod taskbar;
 mod update;
 
 use std::sync::OnceLock;
@@ -86,8 +90,25 @@ fn main() {
         inal_zed::init(cx);
         shells::init(cx);
         keys::bind_keys(cx);
+        #[cfg(target_os = "macos")]
+        keys::set_menus(cx);
         palette::bind_keys(cx);
-        cx.on_action(|_: &keys::Quit, cx| cx.quit());
+        cx.observe_global::<inal_ui::Settings>(keys::apply_keybindings).detach();
+        cx.on_action(|_: &keys::Quit, cx| {
+            cx.defer(|cx| {
+                handoff::mark_quitting(cx);
+                handoff::save_all_windows(true, cx);
+                cx.quit();
+            });
+        });
+        cx.on_app_quit(|cx| {
+            if !handoff::is_quitting(cx) {
+                handoff::mark_quitting(cx);
+                handoff::save_all_windows(true, cx);
+            }
+            async {}
+        })
+        .detach();
 
         let mut updates = look::watch::watch(theme_arg, first.clone());
         cx.spawn(async move |cx| {
@@ -105,11 +126,32 @@ fn main() {
         })
         .detach();
 
+        #[cfg(windows)]
+        quake::init(cx);
+
         // a restart (an update) hands its windows over: each comes back where it was, its shells still running
         match handed_over {
             Some(h) => {
+                // the drop-down window comes back hidden, unless it is all there is to see
+                #[cfg(windows)]
+                let alone = h.windows.iter().all(|w| w.quake);
                 for w in h.windows {
+                    #[cfg(windows)]
+                    if w.quake {
+                        cx.spawn(async move |cx| quake::open(app::Start::Quake(Some(w.layout)), alone, cx).await).detach();
+                        continue;
+                    }
                     open_main_window(app::Start::Layout { layout: w.layout, window: w.window }, cx);
+                }
+            }
+            None if matches!(start, app::Start::Restore) => {
+                let windows = state::State::load().saved_windows();
+                if !windows.is_empty() {
+                    for w in windows {
+                        open_main_window(app::Start::Layout { layout: w.layout, window: w.window }, cx);
+                    }
+                } else {
+                    open_main_window(app::Start::Restore, cx);
                 }
             }
             None => open_main_window(start, cx),
@@ -135,27 +177,43 @@ pub fn open_main_window(start: app::Start, cx: &mut App) {
             }
         })
         .collect();
-    // a second window opens a little lower and to the right of the saved place; a handed over one where it was
+    // a second window opens a little lower and to the right of the saved place; a handed over one where it was;
+    // a torn-off tab opens right where it was dropped
+    let tear_at = match &start {
+        app::Start::Item { at, .. } => *at,
+        _ => None,
+    };
     let (offset, placed) = match &start {
         app::Start::Layout { window, .. } => (0., *window),
         _ => (if cx.windows().is_empty() { 0. } else { 28. * cx.windows().len() as f32 }, saved.window),
     };
     let place = placed.and_then(|w| state::fit(&w, &screens).map(|r| (r, w.maximized)));
-    let window_bounds = match place {
-        Some((r, maximized)) => {
-            let b = Bounds::new(point(px(r.x + offset), px(r.y + offset)), size(px(r.w), px(r.h)));
-            if maximized && offset == 0. { WindowBounds::Maximized(b) } else { WindowBounds::Windowed(b) }
-        }
-        None => WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(state::DEFAULT_WIDTH), px(state::DEFAULT_HEIGHT)),
-            cx,
-        )),
+    let (window_bounds, display_id) = if let Some(at) = tear_at {
+        let sz = placed
+            .and_then(|w| state::fit(&w, &screens))
+            .map(|r| size(px(r.w), px(r.h)))
+            .unwrap_or_else(|| size(px(state::DEFAULT_WIDTH), px(state::DEFAULT_HEIGHT)));
+        let (b, did) = app::local_bounds_for_global(at, sz, cx);
+        (WindowBounds::Windowed(b), did)
+    } else {
+        let wb = match place {
+            Some((r, maximized)) => {
+                let b = Bounds::new(point(px(r.x + offset), px(r.y + offset)), size(px(r.w), px(r.h)));
+                if maximized && offset == 0. { WindowBounds::Maximized(b) } else { WindowBounds::Windowed(b) }
+            }
+            None => WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(state::DEFAULT_WIDTH), px(state::DEFAULT_HEIGHT)),
+                cx,
+            )),
+        };
+        (wb, None)
     };
     // gpui-kit's title bar draws the caption itself (in the palette's colours) and moves the window
     let base = TitleBar::window_options();
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
+        display_id,
         window_min_size: Some(size(px(state::MIN_WIDTH), px(state::MIN_HEIGHT))),
         titlebar: base.titlebar.map(|t| TitlebarOptions { title: Some("inalterm".into()), ..t }),
         window_background: inal_ui::Theme::get(cx).look.material,
@@ -169,4 +227,20 @@ pub fn open_main_window(start: app::Start, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Makes the drop-down window, hidden: quake.rs places and shows it.
+#[cfg(windows)]
+pub fn open_quake_window(start: app::Start, cx: &mut App) -> Task<anyhow::Result<AnyWindowHandle>> {
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions { title: Some("inalterm".into()), appears_transparent: true, ..Default::default() }),
+        kind: WindowKind::PopUp,
+        show: false,
+        is_movable: false,
+        is_resizable: false,
+        window_background: inal_ui::Theme::get(cx).look.material,
+        ..Default::default()
+    };
+    let opening = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::Workspace::new(start, state::State::load(), window, cx)));
+    cx.spawn(async move |_| opening.await.map(|(handle, _)| handle))
 }

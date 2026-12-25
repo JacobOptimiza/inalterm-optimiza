@@ -8,21 +8,22 @@ impl Workspace {
         let mut rows = div().flex().flex_col().p(px(5.));
         type Command = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
         let actions: [(_, _, _, Command); 5] = [
-            (names::SPLIT_RIGHT, t!("Split right"), hints::SPLIT_RIGHT, |s, w, c| {
+            (names::SPLIT_RIGHT, t!("Split right"), "split_right", |s, w, c| {
                 s.split(SplitDirection::Right, w, c)
             }),
-            (names::SPLIT_DOWN, t!("Split down"), hints::SPLIT_DOWN, |s, w, c| {
+            (names::SPLIT_DOWN, t!("Split down"), "split_down", |s, w, c| {
                 s.split(SplitDirection::Down, w, c)
             }),
-            (names::SIDEBAR, t!("Toggle file tree"), hints::TOGGLE_SIDEBAR, |s, w, c| {
+            (names::SIDEBAR, t!("Toggle file tree"), "toggle_sidebar", |s, w, c| {
                 s.toggle_sidebar(w, c)
             }),
-            (names::PALETTE, t!("Command palette"), hints::PALETTE, |s, w, c| {
+            (names::PALETTE, t!("Command palette"), "command_palette", |s, w, c| {
                 s.toggle_palette(Mode::Commands, w, c)
             }),
-            (names::SETTINGS, t!("Settings"), hints::SETTINGS, |s, w, c| s.open_settings(w, c)),
+            (names::SETTINGS, t!("Settings"), "open_settings", |s, w, c| s.open_settings(w, c)),
         ];
-        for (i, (glyph, label, shortcut, run)) in actions.into_iter().enumerate() {
+        for (i, (glyph, label, action_id, run)) in actions.into_iter().enumerate() {
+            let shortcut = keys::hint_for(action_id, cx);
             rows = rows.child(
                 div()
                     .id(("compact-command", i))
@@ -37,7 +38,9 @@ impl Workspace {
                     .active(|s| s.bg(p.pressed))
                     .child(icon(glyph, px(14.), p.text_secondary))
                     .child(div().flex_1().min_w_0().truncate().text_sm().child(label))
-                    .child(div().flex_none().text_color(p.text_tertiary).child(kbd_hint(shortcut)))
+                    .when_some(shortcut, |d, shortcut| {
+                        d.child(div().flex_none().text_color(p.text_tertiary).child(kbd_hint(&shortcut)))
+                    })
                     .on_click(cx.listener(move |this, _, w, c| {
                         this.close_menu(c);
                         run(this, w, c);
@@ -86,8 +89,11 @@ impl Workspace {
                             .child(dir.display().to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.close_menu(cx);
-                                this.state.sidebar_open = true;
-                                this.state.save();
+                                if !this.state.sidebar_open {
+                                    this.state.sidebar_open = true;
+                                    this.tree.update(cx, |tree, cx| tree.set_shown(true, cx));
+                                    this.store();
+                                }
                                 this.tree.update(cx, |tree, cx| tree.set_root(target.clone(), cx));
                                 cx.notify();
                             })),
@@ -109,6 +115,7 @@ impl Workspace {
         let shell_name: SharedString = shell.map(|s| s.name.clone()).unwrap_or_else(|| t!("Terminal").to_string()).into();
         let grid: Option<SharedString> = t.and_then(|t| t.grid_size()).map(|(c, r)| format!("{c}×{r}").into());
         let exited = t.is_some_and(|t| t.exited().is_some());
+        let exit_code: Option<i32> = t.and_then(|t| t.last_exit_code());
         let theme_name: SharedString = {
             let n = inal_zed::applied_theme(cx);
             if n.is_empty() { "rustyfiles".into() } else { n }
@@ -153,7 +160,19 @@ impl Workspace {
                             .child(shell_name),
                     )
                     .child(dot())
-                    .when_some(grid, |d, g| d.child(g)),
+                    .when_some(grid, |d, g| d.child(g))
+                    .when_some(exit_code, |d, code| {
+                        let col = if code == 0 { Hsla { h: 145.0 / 360.0, s: 0.55, l: 0.52, a: 1.0 } } else { p.danger };
+                        d.child(dot()).child(
+                            div()
+                                .id("status-exit-code")
+                                .px(px(5.))
+                                .rounded(px(4.))
+                                .bg(Hsla { a: 0.14, ..col })
+                                .text_color(col)
+                                .child(exit_label(code)),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -200,5 +219,27 @@ impl Workspace {
                     .child(concat!("v", env!("CARGO_PKG_VERSION"))),
             )
             .into_any_element()
+    }
+}
+
+/// The last command's exit code as upstream's status bar worded it, kept in the compact menu.
+fn exit_label(code: i32) -> String {
+    match code {
+        0 => t!("Last command succeeded (exit code 0)").to_string(),
+        127 => t!("Last command exit code: 127 (command not found)").to_string(),
+        126 => t!("Last command exit code: 126 (permission denied / not executable)").to_string(),
+        130 => t!("Last command exit code: 130 (interrupted with Ctrl+C)").to_string(),
+        _ => inal_ui::i18n::fill(t!("Last command exit code: {code}"), &[("code", &code.to_string())]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exit_label;
+    #[test]
+    fn exit_labels_cover_upstream_codes() {
+        for code in [0, 126, 127, 130, 42] {
+            assert!(exit_label(code).contains(&code.to_string()), "{code}");
+        }
     }
 }

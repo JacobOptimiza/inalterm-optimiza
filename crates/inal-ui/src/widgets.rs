@@ -21,6 +21,7 @@ pub struct IconButton {
     keys: Option<SharedString>,
     active: bool,
     disabled: bool,
+    see_through: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -33,6 +34,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: IconName) -> IconButton {
         keys: None,
         active: false,
         disabled: false,
+        see_through: false,
         on_click: None,
     }
 }
@@ -55,6 +57,12 @@ impl IconButton {
         self
     }
 
+    /// Optional key hint shown in the tooltip (`None` hides the hint).
+    pub fn maybe_keys(mut self, keys: Option<impl Into<SharedString>>) -> Self {
+        self.keys = keys.map(Into::into);
+        self
+    }
+
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
@@ -62,6 +70,13 @@ impl IconButton {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// What is behind the button still counts as hovered while the pointer is on it: for a row that shows its buttons
+    /// only while it is hovered. Not for a title bar, whose drag area would take the click.
+    pub fn see_through(mut self) -> Self {
+        self.see_through = true;
         self
     }
 
@@ -85,7 +100,7 @@ impl RenderOnce for IconButton {
         let mut el = div()
             .id(self.id)
             // a hitbox of its own, so a title bar's drag area does not take the click
-            .occlude()
+            .when(!self.see_through, |d| d.occlude())
             .flex()
             .flex_none()
             .items_center()
@@ -179,6 +194,15 @@ pub fn kbd_hint(keys: &str) -> Div {
 }
 
 fn key_label(part: &str) -> SharedString {
+    // a Mac writes its modifiers as symbols
+    #[cfg(target_os = "macos")]
+    match part {
+        "ctrl" => return "⌃".into(),
+        "shift" => return "⇧".into(),
+        "alt" => return "⌥".into(),
+        "cmd" | "super" | "win" | "platform" => return "⌘".into(),
+        _ => {}
+    }
     match part {
         "ctrl" => "Ctrl".into(),
         "shift" => "Shift".into(),
@@ -208,6 +232,10 @@ mod tests {
 
     #[test]
     fn key_labels() {
+        // a Mac writes its modifiers as symbols
+        #[cfg(target_os = "macos")]
+        assert_eq!(key_label("ctrl").as_ref(), "⌃");
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(key_label("ctrl").as_ref(), "Ctrl");
         assert_eq!(key_label("t").as_ref(), "T");
         assert_eq!(key_label("f5").as_ref(), "F5");
