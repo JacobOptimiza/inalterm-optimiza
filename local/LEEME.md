@@ -8,7 +8,7 @@ La flecha junto a + abre los perfiles, las divisiones, el árbol, la paleta y lo
 
 ## Actualización
 
-1. Guarda el trabajo y cierra las ventanas de inalterm. Usa Windows Terminal con PowerShell 7 para la actualización. Mantén instalado Rust estable para Windows MSVC y las herramientas de compilación de Visual Studio.
+1. Guarda el trabajo. Puedes actualizar desde el propio inalterm con `inalterm update` en nushell; si el exe está en uso se aparta como inalterm.prev.exe y hay que reiniciar inalterm para usar la nueva versión. Mantén instalado Rust estable para Windows MSVC y las herramientas de compilación de Visual Studio.
 2. En los complementos de RustyFiles, instala manualmente la versión oficial que indica el aviso. Deja terminar la actualización para que incluya el motor de consola y las bibliotecas correspondientes. Hasta recompilar verás la interfaz oficial. El interruptor de instalación automática está desactivado para todos los complementos.
 3. Ejecuta el siguiente comando. Si ya tienes la versión deseada, puedes saltar el paso anterior.
 
@@ -20,7 +20,7 @@ El parámetro opcional -Equilibrado selecciona ese plan durante la compilación 
 
 El script lee installed.json, busca la etiqueta oficial coincidente y conserva una rama de respaldo antes del merge. Una colisión cancela el merge. Resuelve la actualización en una rama de prueba y revisa los cambios de upstream antes de integrarlos en local/compact. No fuerces el reemplazo de los archivos completos. Si ya se integró la versión y falla la compilación, el código queda disponible para corregirlo y la instalación se conserva.
 
-La compilación usa cargo build --locked --release con el perfil release oficial (optimización 3, LTO thin, 4 unidades de generación, strip). Después ejecuta las pruebas del workspace y un arranque en un perfil temporal. El instalador solo sustituye inalterm.exe de la versión registrada. Conserva el original por SHA-256 en Tools\Inalterm\Respaldo bajo su versión. No cambia installed.json, los temas, las sesiones, los accesos ni el ejecutable de RustyFiles.
+La compilación usa cargo build --locked --release con el perfil release oficial (optimización 3, LTO thin, 4 unidades de generación, strip). Después ejecuta las pruebas del workspace y un arranque en un perfil temporal. El instalador solo sustituye inalterm.exe de la versión registrada; si está en uso y el reemplazo directo falla, lo renombra a inalterm.prev.exe, coloca el nuevo y avisa de reiniciar, sin cerrar el proceso y restaurando el nombre si algo falla. El .prev se limpia en la próxima instalación cuando ya no esté en uso. Conserva el original por SHA-256 en Tools\Inalterm\Respaldo bajo su versión. No cambia installed.json, los temas, las sesiones, los accesos ni el ejecutable de RustyFiles.
 
 ## Volver al ejecutable anterior de la misma versión
 
