@@ -16,7 +16,15 @@ try {
     if($LASTEXITCODE){git fetch origin tag "v$v";if($LASTEXITCODE){throw 'No se encontró la versión oficial'}}
     git merge-base --is-ancestor "v$v" HEAD
     if($LASTEXITCODE){
-        git branch "respaldo/$v-$(Get-Date -Format yyyyMMddHHmmss)" HEAD
+        # Máximo una rama de respaldo: se borran las anteriores y queda
+        # solo respaldo/ultimo, nunca una por versión o por fecha.
+        foreach($old in @(git branch --list 'respaldo/*' --format='%(refname:short)')){
+            if($old -and $old -ne 'local/compact'){
+                git branch -D $old
+                if($LASTEXITCODE){throw 'Fallo al borrar la rama de respaldo anterior'}
+            }
+        }
+        git branch 'respaldo/ultimo' HEAD
         if($LASTEXITCODE){throw 'Fallo al guardar la rama'}
         git merge --no-ff --no-edit "v$v"
         if($LASTEXITCODE){git merge --abort;throw 'Conflicto al incorporar la versión oficial. La instalación no se ha tocado.'}

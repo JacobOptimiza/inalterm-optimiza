@@ -18,9 +18,17 @@ pwsh.exe -NoProfile -File "$HOME\programacion\inalterm\local\Actualizar.ps1" -Eq
 
 El parámetro opcional -Equilibrado selecciona ese plan durante la compilación y las pruebas de Rust y recupera el plan anterior en finally. Sin él se conserva el plan activo. Con -SoloPrueba se incorpora el código oficial y se comprueba la compilación sin instalar el ejecutable.
 
-El script lee installed.json, busca la etiqueta oficial coincidente y conserva una rama de respaldo antes del merge. Una colisión cancela el merge. Resuelve la actualización en una rama de prueba y revisa los cambios de upstream antes de integrarlos en local/compact. No fuerces el reemplazo de los archivos completos. Si ya se integró la versión y falla la compilación, el código queda disponible para corregirlo y la instalación se conserva.
+El script lee installed.json, busca la etiqueta oficial coincidente y conserva una única rama de respaldo antes del merge, respaldo/ultimo, borrando cualquier rama respaldo/* anterior. Una colisión cancela el merge. Resuelve la actualización en una rama de prueba y revisa los cambios de upstream antes de integrarlos en local/compact. No fuerces el reemplazo de los archivos completos. Si ya se integró la versión y falla la compilación, el código queda disponible para corregirlo y la instalación se conserva.
 
-La compilación usa cargo build --locked --release con el perfil release oficial (optimización 3, LTO thin, 4 unidades de generación, strip). Después ejecuta las pruebas del workspace y un arranque en un perfil temporal. El instalador solo sustituye inalterm.exe de la versión registrada; si está en uso y el reemplazo directo falla, lo renombra a inalterm.prev.exe, coloca el nuevo y avisa de reiniciar, sin cerrar el proceso y restaurando el nombre si algo falla. El .prev se limpia en la próxima instalación cuando ya no esté en uso. Conserva el original por SHA-256 en Tools\Inalterm\Respaldo bajo su versión. No cambia installed.json, los temas, las sesiones, los accesos ni el ejecutable de RustyFiles.
+La compilación usa cargo build --locked --release con el perfil release oficial (optimización 3, LTO thin, 4 unidades de generación, strip). Después ejecuta las pruebas del workspace y un arranque en un perfil temporal. El instalador solo sustituye inalterm.exe de la versión registrada; si está en uso y el reemplazo directo falla, lo renombra a inalterm.prev.exe, coloca el nuevo y avisa de reiniciar, sin cerrar el proceso y restaurando el nombre si algo falla. El .prev se limpia al empezar la próxima instalación si ya no está en uso; si sigue en uso, la instalación aborta sin tocar nada. Conserva el original por SHA-256 en Tools\Inalterm\Respaldo bajo su versión. No cambia installed.json, los temas, las sesiones, los accesos ni el ejecutable de RustyFiles.
+
+## Máximo de versiones
+
+Sin plaga de copias: en todo el flujo rigen estos máximos y la limpieza es automática.
+
+- **Un solo inalterm.prev.exe** junto al instalado, sin variantes .prev.1 ni similares. Al empezar cada instalación se eliminan el .prev y los temporales huérfanos si están libres; si el .prev sigue en uso, se aborta sin tocar instalación ni respaldo y hay que reiniciar inalterm.
+- **Un solo respaldo recuperable** por versión registrada: el ejecutable que marca anterior.txt en Tools\Inalterm\Respaldo\<versión>. Tras verificar una instalación se eliminan los respaldos huérfanos de esa versión y las carpetas de respaldo de versiones ya no registradas. Los ajustes guardados en Tools\Inalterm\Respaldo no se tocan. Durante la operación puede coexistir el respaldo nuevo hasta verificarlo; al terminar queda uno.
+- **Una sola rama de respaldo** en Git: respaldo/ultimo. Antes de crearla para un merge se borra cualquier rama respaldo/* anterior; no se acumulan ramas por versión ni por fecha.
 
 ## Volver al ejecutable anterior de la misma versión
 
@@ -28,7 +36,7 @@ La compilación usa cargo build --locked --release con el perfil release oficial
 pwsh.exe -NoProfile -File "$HOME\programacion\inalterm\local\Actualizar.ps1" -Restaurar
 ~~~
 
-Esta operación intercambia la compilación activa con la anterior de esa misma versión. Los perfiles de respaldo iniciales se conservan en Tools\Inalterm\Respaldo. El script de restauración no cambia las preferencias.
+Esta operación intercambia la compilación activa con la anterior de esa misma versión, así que sigue habiendo un solo respaldo y volver a ejecutarla deshace el intercambio. El script de restauración no cambia las preferencias.
 
 ## Verificación manual después de actualizar
 
