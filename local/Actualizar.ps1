@@ -63,5 +63,17 @@ try {
             $link=$shell.CreateShortcut($pin)
             if($link.TargetPath -ne $installed){$link.TargetPath=$installed;$link.Save()}
         }
+        $dockPins=Join-Path $env:APPDATA 'rustyfiles\dock-pins.json'
+        if(Test-Path $dockPins){
+            $dock=Get-Content $dockPins -Raw | ConvertFrom-Json
+            $inalPin=@($dock.pins | Where-Object {$_.name -eq 'Inalterm'}) | Select-Object -First 1
+            if($inalPin){
+                $inalPin.exe=$installed.ToLowerInvariant()
+                if($inalPin.launch -and $inalPin.launch.PSObject.Properties['path']){$inalPin.launch.path=$installed}
+                if($inalPin.icon -and $inalPin.icon.PSObject.Properties['path']){$inalPin.icon.path=$installed}
+                $json=$dock | ConvertTo-Json -Depth 10
+                [System.IO.File]::WriteAllText($dockPins,$json,[System.Text.UTF8Encoding]::new($false))
+            }
+        }
     }
 } finally {Pop-Location}
