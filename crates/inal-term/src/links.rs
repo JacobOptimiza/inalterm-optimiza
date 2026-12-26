@@ -249,7 +249,7 @@ pub enum HiddenTarget {
     File(PathBuf),
 }
 
-/// Whether Windows runs this file when it is opened with its default program (a program, a script, a shortcut, an
+/// Whether the system runs this file when it is opened with its default program (a program, a script, a shortcut, an
 /// installer): a click on such a path shows it in the file manager instead.
 pub fn runs_when_opened(path: &Path) -> bool {
     const RUN: &[&str] = &[
@@ -257,7 +257,26 @@ pub fn runs_when_opened(path: &Path) -> bool {
         "scr", "cpl", "hta", "pif", "lnk", "url", "reg", "inf", "appref-ms", "application", "jar", "py", "pyw", "sh",
         "appx", "appxbundle", "msix", "msixbundle", "settingcontent-ms", "library-ms", "diagcab", "chm", "scf", "xll",
     ];
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| RUN.iter().any(|r| r.eq_ignore_ascii_case(e)))
+    // The Mac's `open` runs more than Windows' list: an app bundle (a folder), Terminal's command files, installers,
+    // Automator and AppleScript files, and Finder's link files, which open what they point at.
+    #[cfg(target_os = "macos")]
+    const RUN_MAC: &[&str] = &[
+        "app", "command", "tool", "terminal", "workflow", "action", "pkg", "mpkg", "scpt", "scptd", "applescript",
+        "webloc", "inetloc", "fileloc", "prefpane", "saver", "osax",
+    ];
+    #[cfg(not(target_os = "macos"))]
+    const RUN_MAC: &[&str] = &[];
+    let ext = path.extension().and_then(|e| e.to_str());
+    if ext.is_some_and(|e| RUN.iter().chain(RUN_MAC).any(|r| r.eq_ignore_ascii_case(e))) {
+        return true;
+    }
+    // On the Mac `open` runs a file with no extension that may be executed in Terminal
+    #[cfg(target_os = "macos")]
+    if ext.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        return std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    }
+    false
 }
 
 pub fn resolve_path(text: &str, cwd: Option<&Path>) -> Option<PathBuf> {
@@ -427,6 +446,31 @@ mod tests {
         assert!(runs_when_opened(Path::new(r"C:\x\setup.exe")));
         assert!(!runs_when_opened(Path::new(r"C:\x\notes.txt")));
         assert!(!runs_when_opened(Path::new(r"C:\x\folder")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_runs_bundles_scripts_and_executables() {
+        use super::runs_when_opened;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        for p in ["/Applications/Calculator.app", "/x/run.command", "/x/Setup.PKG", "/x/a.mpkg", "/x/s.scpt", "/x/s.applescript",
+                  "/x/w.workflow", "/x/t.terminal", "/x/t.tool", "/x/site.webloc", "/x/i.inetloc", "/x/f.fileloc", "/x/run.sh"] {
+            assert!(runs_when_opened(Path::new(p)), "{p}");
+        }
+        assert!(!runs_when_opened(Path::new("/x/notes.txt")));
+        assert!(!runs_when_opened(Path::new("/x/no-such-file")));
+        // a file with no extension runs in Terminal when it may be executed, and opens as text otherwise
+        let dir = std::env::temp_dir().join(format!("inal-exec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tool");
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!runs_when_opened(&file));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(runs_when_opened(&file));
+        assert!(!runs_when_opened(&dir), "a plain folder is shown, not run");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
