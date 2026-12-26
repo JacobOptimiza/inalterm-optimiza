@@ -8,7 +8,7 @@ La flecha junto a + abre los perfiles, las divisiones, el árbol, la paleta y lo
 
 ## Actualización
 
-En nushell, el comando es inalterm update (con --test y --restore); su definicion vive en local/nushell.nu, para copiarla en config.nu o hacer source de ese archivo.
+En nushell, anade a config.nu una sola linea: use C:/Users/User/programacion/inalterm/local/nushell.nu * y ajusta la ruta si el repo esta en otra. El comando es inalterm update, con --test y --restore. Se actualiza solo con el repo, sin copiar nada.
 
 Hay dos fases y no se mezclan: el repo integra y publica; el actualizador local sincroniza, valida e instala.
 
