@@ -10,27 +10,39 @@ if($v -notmatch '^\d+\.\d+\.\d+$' -or $meta.exe -ne 'inalterm.exe'){throw 'Compr
 if($Restaurar){ & "$PSScriptRoot/Instalar.ps1" -Version $v -Restaurar;return }
 Push-Location $root
 try {
-    if((git branch --show-current) -ne 'local/compact' -or (git status --porcelain)){throw 'Se necesita local/compact sin cambios pendientes.'}
-    if((git remote get-url origin) -ne 'https://github.com/gelenmedya/inalterm.git'){throw 'Origen inesperado'}
-    git show-ref --verify --quiet "refs/tags/v$v"
-    if($LASTEXITCODE){git fetch origin tag "v$v";if($LASTEXITCODE){throw 'No se encontró la versión oficial'}}
-    git merge-base --is-ancestor "v$v" HEAD
-    if($LASTEXITCODE){
-        # Máximo una rama de respaldo: se borran las anteriores y queda
-        # solo respaldo/ultimo, nunca una por versión o por fecha.
-        foreach($old in @(git branch --list 'respaldo/*' --format='%(refname:short)')){
-            if($old -and $old -ne 'local/compact'){
-                git branch -D $old
-                if($LASTEXITCODE){throw 'Fallo al borrar la rama de respaldo anterior'}
-            }
+    if((!$SoloPrueba -and (git branch --show-current) -ne 'local/compact') -or (git status --porcelain)){throw 'Se necesita el árbol limpio y, para instalar, la rama local/compact.'}
+    # El repo es la fuente de verdad: el update sincroniza lo local desde
+    # fork/optimiza y nunca integra upstream ni hace push. La integración
+    # de una versión oficial nueva se hace antes, en la fase repo.
+    if(!$SoloPrueba){
+        if((git remote get-url fork) -notmatch '^https://github\.com/JacobOptimiza/inalterm-optimiza(\.git)?$'){throw 'Remoto fork inesperado'}
+        git fetch --quiet --no-tags fork optimiza
+        if($LASTEXITCODE){throw 'No se pudo consultar el repo'}
+        $target=git rev-parse fork/optimiza
+        if($LASTEXITCODE){throw 'No se pudo resolver fork/optimiza'}
+        git merge-base --is-ancestor HEAD $target
+        if($LASTEXITCODE){throw 'Hay commits locales que no están en el repo. No se ha tocado nada.'}
+        $toml=git show "${target}:Cargo.toml" | Out-String
+        $repoV=[regex]::Match($toml,'(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+        if($repoV -ne $v){throw "Repo $repoV, complemento $v. Actualiza el que vaya atrás."}
+        $old=git rev-parse HEAD
+        git log --oneline "HEAD..$target"
+        git merge --ff-only $target
+        if($LASTEXITCODE){throw 'No es posible el fast-forward'}
+        if((git rev-parse HEAD) -ne $target){throw 'HEAD no coincide con el repo tras sincronizar'}
+        if(git diff --name-only $old HEAD -- local){
+            if($env:INALTERM_UPDATE_RELAUNCHED){throw 'Los scripts volvieron a cambiar al sincronizar. Ejecuta de nuevo inalterm update.'}
+            $env:INALTERM_UPDATE_RELAUNCHED='1'
+            & $PSCommandPath @PSBoundParameters
+            return
         }
-        git branch 'respaldo/ultimo' HEAD
-        if($LASTEXITCODE){throw 'Fallo al guardar la rama'}
-        git merge --no-ff --no-edit "v$v"
-        if($LASTEXITCODE){git merge --abort;throw 'Conflicto al incorporar la versión oficial. La instalación no se ha tocado.'}
     }
+    $head=git rev-parse HEAD
+    $mark=Join-Path $HOME "Tools\Inalterm\Respaldo\$v\instalado.txt"
+    $installed=Join-Path $addon "$v\inalterm.exe"
+    if(!$SoloPrueba -and (Test-Path $mark) -and (Test-Path $installed) -and (Get-Content $mark -Raw).Trim() -eq "$head $((Get-FileHash $installed).Hash)"){Write-Host 'Ya al día';return}
     $manifest=Get-Content Cargo.toml -Raw
-    if(!$manifest.Contains('version = "'+$v+'"')){throw 'La versión del código difiere del complemento.'}
+    if(!$manifest.Contains('version = "'+$v+'"')){if($SoloPrueba){Write-Warning 'La versión del código difiere del complemento.'}else{throw 'La versión del código difiere del complemento.'}}
     $env:CARGO_TARGET_DIR="$env:TEMP\inal-compact-build"
     $scheme=[regex]::Match((powercfg /getactivescheme | Out-String),'[a-fA-F0-9-]{36}').Value
     try {
@@ -62,8 +74,10 @@ try {
         if(!$proc.WaitForExit(30000)){throw 'La ventana de prueba sigue abierta'}
     } finally {$env:INALTERM_CONFIG_DIR=$previous;$env:INALTERM_NO_HOST=$previousNoHost}
     if(!$SoloPrueba){
+        if((git rev-parse HEAD) -ne $head -or (git status --porcelain)){throw 'El código cambió durante la prueba'}
+        $metaNow=Get-Content "$addon/installed.json" -Raw | ConvertFrom-Json
+        if($metaNow.version -ne $v -or $metaNow.exe -ne 'inalterm.exe'){throw 'El complemento registrado cambió durante la prueba'}
         & "$PSScriptRoot/Instalar.ps1" -Version $v -Bin $bin
-        $installed=Join-Path $addon "$v\inalterm.exe"
         if((Get-FileHash $installed).Hash -ne (Get-FileHash $bin).Hash){throw 'El ejecutable instalado no coincide con el probado.'}
         $pin=Join-Path $env:APPDATA 'rustyfiles\dock-pins\inalterm.lnk'
         if(Test-Path $pin){
@@ -83,5 +97,7 @@ try {
                 [System.IO.File]::WriteAllText($dockPins,$json,[System.Text.UTF8Encoding]::new($false))
             }
         }
+        New-Item -ItemType Directory (Split-Path $mark) -Force | Out-Null
+        "$head $((Get-FileHash $installed).Hash)" | Set-Content $mark
     }
 } finally {Pop-Location}
