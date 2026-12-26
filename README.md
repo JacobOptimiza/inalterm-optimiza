@@ -2,7 +2,7 @@
 
 **A Windows terminal that leaves more room for the command line.**
 
-[Upstream v0.2.1](https://github.com/gelenmedya/inalterm/tree/v0.2.1) · [Changes](https://github.com/JacobOptimiza/inalterm-optimiza/compare/25fc292a41fe28a5a7e012b7db24fb18c66faf44...optimiza) · [MIT](LICENSE) · [Companion file manager](https://github.com/JacobOptimiza/rustyfiles-optimiza)
+[Upstream v0.2.2](https://github.com/gelenmedya/inalterm/tree/v0.2.2) · [Changes](https://github.com/JacobOptimiza/inalterm-optimiza/compare/a729555a78372af78dd1ea59b0937273b37c9668...optimiza) · [MIT](LICENSE) · [Companion file manager](https://github.com/JacobOptimiza/rustyfiles-optimiza)
 
 ![Two terminal panes sharing a single row of tabs and window controls](docs/optimiza/tabs.png)
 
@@ -55,4 +55,4 @@ cargo +1.100.1 test --locked -p inal-panes -p inal-term --lib
 
 Independent Windows fork by [JacobOptimiza](https://github.com/JacobOptimiza) of [inalterm](https://github.com/gelenmedya/inalterm) by Özer Güzel (gelenmedya). Screenshots show the compact layout from a local Windows build. The upstream project maintains the terminal, renderer and platform support. Other operating systems have not been verified for these changes.
 
-This is a source distribution. Official updates may replace a custom build. See the [original documentation](https://github.com/gelenmedya/inalterm/blob/v0.2.1/README.md), [MIT license](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md).
+This is a source distribution. Official updates may replace a custom build. See the [original documentation](https://github.com/gelenmedya/inalterm/blob/v0.2.2/README.md), [MIT license](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md).
