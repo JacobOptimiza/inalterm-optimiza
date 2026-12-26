@@ -35,7 +35,7 @@ Modos: inalterm update --test valida la rama limpia actual sin sincronizar ni in
 Sin plaga de copias: en todo el flujo rigen estos máximos y la limpieza es automática.
 
 - **Un solo inalterm.prev.exe** junto al instalado, sin variantes .prev.1 ni similares. Al empezar cada instalación se eliminan el .prev y los temporales huérfanos si están libres; si el .prev sigue en uso, se aborta sin tocar instalación ni respaldo y hay que reiniciar inalterm.
-- **Un solo respaldo recuperable** por versión registrada: el ejecutable que marca anterior.txt en Tools\Inalterm\Respaldo\<versión>, junto a instalado.stamp con el commit y el hash de la última instalación verificada. Tras verificar una instalación se eliminan los respaldos huérfanos de esa versión y las carpetas de respaldo de versiones ya no registradas. Los ajustes guardados en Tools\Inalterm\Respaldo no se tocan. Durante la operación puede coexistir el respaldo nuevo hasta verificarlo; al terminar queda uno.
+- **Un solo respaldo recuperable** por versión registrada: el ejecutable que marca anterior.txt en Tools\Inalterm\Respaldo\<versión>, junto a installed.stamp con el commit y el hash de la última instalación verificada. Tras verificar una instalación se eliminan los respaldos huérfanos de esa versión y las carpetas de respaldo de versiones ya no registradas. Los ajustes guardados en Tools\Inalterm\Respaldo no se tocan. Durante la operación puede coexistir el respaldo nuevo hasta verificarlo; al terminar queda uno.
 - **Sin rama de respaldo en Git**: un fast-forward no pierde commits, el anterior queda como antepasado del nuevo.
 
 ## Volver al ejecutable anterior de la misma versión
