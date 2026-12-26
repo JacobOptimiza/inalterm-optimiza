@@ -38,7 +38,7 @@ try {
         }
     }
     $head=git rev-parse HEAD
-    $mark=Join-Path $HOME "Tools\Inalterm\Respaldo\$v\instalado.txt"
+    $mark=Join-Path $HOME "Tools\Inalterm\Respaldo\$v\instalado.stamp"
     $installed=Join-Path $addon "$v\inalterm.exe"
     if(!$SoloPrueba -and (Test-Path $mark) -and (Test-Path $installed) -and "$(Get-Content $mark -Raw)".Trim() -eq "$head $((Get-FileHash $installed).Hash)"){Write-Host 'Ya al día';return}
     $manifest=Get-Content Cargo.toml -Raw
