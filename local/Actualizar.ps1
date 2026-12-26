@@ -40,7 +40,7 @@ try {
     $head=git rev-parse HEAD
     $mark=Join-Path $HOME "Tools\Inalterm\Respaldo\$v\instalado.txt"
     $installed=Join-Path $addon "$v\inalterm.exe"
-    if(!$SoloPrueba -and (Test-Path $mark) -and (Test-Path $installed) -and (Get-Content $mark -Raw).Trim() -eq "$head $((Get-FileHash $installed).Hash)"){Write-Host 'Ya al día';return}
+    if(!$SoloPrueba -and (Test-Path $mark) -and (Test-Path $installed) -and "$(Get-Content $mark -Raw)".Trim() -eq "$head $((Get-FileHash $installed).Hash)"){Write-Host 'Ya al día';return}
     $manifest=Get-Content Cargo.toml -Raw
     if(!$manifest.Contains('version = "'+$v+'"')){if($SoloPrueba){Write-Warning 'La versión del código difiere del complemento.'}else{throw 'La versión del código difiere del complemento.'}}
     $env:CARGO_TARGET_DIR="$env:TEMP\inal-compact-build"
@@ -94,10 +94,14 @@ try {
                 if($inalPin.launch -and $inalPin.launch.PSObject.Properties['path']){$inalPin.launch.path=$installed}
                 if($inalPin.icon -and $inalPin.icon.PSObject.Properties['path']){$inalPin.icon.path=$installed}
                 $json=$dock | ConvertTo-Json -Depth 10
-                [System.IO.File]::WriteAllText($dockPins,$json,[System.Text.UTF8Encoding]::new($false))
+                $tmp="$dockPins.tmp"
+                [System.IO.File]::WriteAllText($tmp,$json,[System.Text.UTF8Encoding]::new($false))
+                [System.IO.File]::Move($tmp,$dockPins,$true)
             }
         }
-        New-Item -ItemType Directory (Split-Path $mark) -Force | Out-Null
-        "$head $((Get-FileHash $installed).Hash)" | Set-Content $mark
+        try {
+            New-Item -ItemType Directory (Split-Path $mark) -Force | Out-Null
+            "$head $((Get-FileHash $installed).Hash)" | Set-Content $mark
+        } catch { Write-Warning "Instalado, pero no se guardó la marca: $($_.Exception.Message)" }
     }
 } finally {Pop-Location}
