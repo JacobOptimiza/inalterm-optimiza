@@ -621,7 +621,7 @@ impl TerminalView {
         let text = self.engine.as_ref().and_then(|e| e.term.lock().selection_to_string());
         match text {
             Some(text) if !text.is_empty() => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                crate::clip::copy(text, cx);
                 true
             }
             _ => false,
@@ -631,7 +631,7 @@ impl TerminalView {
     /// Pastes the clipboard: its text; else an image as the path of a PNG made from it (encoded off the UI thread),
     /// or copied files as their paths.
     pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        if let Some(text) = crate::clip::text(cx) {
             // a program that asked for bracketed paste (Claude Code, PSReadLine) or a full-screen one takes the text
             // as text: nothing runs by itself, so nothing to warn about
             let guarded = !self.mode().intersects(TermMode::BRACKETED_PASTE | TermMode::ALT_SCREEN);
@@ -814,14 +814,10 @@ impl TerminalView {
         if self.is_claude() {
             return true;
         }
-        let check = |s: &str| {
-            let l = s.to_ascii_lowercase();
-            ["antigravity", "claude", "codex", "gemini", "aider", "opencode"].iter().any(|k| l.contains(k))
-        };
-        if let Some(app) = self.status.summary().and_then(|r| r.app.as_deref()) && check(app) {
-            return true;
-        }
-        check(&self.title) || self.proc_title.as_deref().is_some_and(check)
+        let app = self.status.summary().and_then(|r| r.app.as_deref()).unwrap_or("").to_ascii_lowercase();
+        ["antigravity", "claude", "codex", "gemini", "aider", "opencode"].iter().any(|k| {
+            app.contains(k) || title_names(&self.title, k) || self.proc_title.as_deref().is_some_and(|t| title_names(t, k))
+        })
     }
 
     /// The latest OSC 9;4 progress bar state.
@@ -916,7 +912,7 @@ impl TerminalView {
         if text.is_empty() {
             return false;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        crate::clip::copy(text, cx);
         self.copied_block = Some((prompt_abs, Instant::now()));
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -967,7 +963,7 @@ impl TerminalView {
     /// Whether the program reporting its status is Claude Code (its OSC 7501 `app`, else the title it set).
     pub fn is_claude(&self) -> bool {
         let app = self.status.summary().and_then(|r| r.app.as_deref()).unwrap_or("");
-        app.to_ascii_lowercase().contains("claude") || self.title.to_lowercase().contains("claude")
+        app.to_ascii_lowercase().contains("claude") || title_names(&self.title, "claude")
     }
 
     /// Marks the terminal as wanting a look (the app calls this for a bell or notification in a tab not in view).
@@ -1492,7 +1488,7 @@ impl TerminalView {
                     cx.emit(TerminalEvent::Bell);
                 }
                 Event::PtyWrite(text) => self.write(text.into_bytes()),
-                Event::ClipboardStore(_, text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                Event::ClipboardStore(_, text) => crate::clip::copy(text, cx),
                 // OSC 52 reads go unanswered, as in Windows Terminal: any program (or a file that is merely printed)
                 // could otherwise take the clipboard. Writes (copying) are honoured.
                 Event::ClipboardLoad(..) => {}
@@ -2691,7 +2687,20 @@ impl TerminalView {
                     .iter()
                     .position(|c| *c == pt)
                     .or_else(|| cells.iter().position(|c| c.line == pt.line && c.column.0 + 1 == pt.column.0))?;
-                let found = links::find(&chars, at)?;
+                // a path with spaces in it ("…\\palmera drone v1.mp4"), when the word under the pointer is no link
+                // by itself: only one that exists
+                let cwd = self.cwd.clone();
+                let spaced = || {
+                    links::find_spaced_path(&chars, at, |p| links::resolve_path(p, cwd.as_deref()).is_some())
+                        .map(|(text, range)| (Candidate::Path(text), range))
+                };
+                let found = match links::find(&chars, at) {
+                    Some((Candidate::Path(p), range)) if links::resolve_path(&p, self.cwd.as_deref()).is_none() => {
+                        spaced().unwrap_or((Candidate::Path(p), range))
+                    }
+                    Some(found) => found,
+                    None => spaced()?,
+                };
                 (chars, cells, found)
             }
         };
@@ -2946,7 +2955,7 @@ impl TerminalView {
                 self.set_find_query(q, cx);
             }
             "v" if m.control || m.platform => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                if let Some(text) = crate::clip::text(cx) {
                     let mut q = self.find.as_ref().map(|f| f.query.clone()).unwrap_or_default();
                     q.push_str(text.lines().next().unwrap_or(""));
                     self.set_find_query(q, cx);
@@ -3779,6 +3788,11 @@ fn link_mod(m: &gpui_kit::Modifiers) -> bool {
     if cfg!(target_os = "macos") { m.platform } else { m.control }
 }
 
+/// Whether a title has this agent's name as a word of its own ("✳ Claude Code"): a folder in it (`~/gemini-app`) is none.
+fn title_names(title: &str, agent: &str) -> bool {
+    title.split_whitespace().any(|w| w.eq_ignore_ascii_case(agent))
+}
+
 /// Formats a command duration compactly (e.g. `1.4s`, `14s`, `2m 05s`, `1h 03m`).
 pub fn format_duration(d: Duration) -> String {
     let secs = d.as_secs();
@@ -3987,7 +4001,17 @@ fn smart_select_range(chars: &[char], col: usize) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PasteWarning, blink_alpha, classify_paste, escape_regex, smart_select_range};
+    use super::{PasteWarning, blink_alpha, classify_paste, escape_regex, smart_select_range, title_names};
+
+    #[test]
+    fn a_folder_named_after_an_agent_is_no_agent() {
+        for title in ["Gemini CLI", "gemini", "◇ Gemini - shop"] {
+            assert!(title_names(title, "gemini"), "{title}");
+        }
+        for title in ["user@pc: ~/gemini-app", "MINGW64:/c/work/gemini", "gemini-app", ""] {
+            assert!(!title_names(title, "gemini"), "{title}");
+        }
+    }
 
     #[test]
     fn the_blink_holds_then_fades_softly() {

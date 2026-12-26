@@ -114,6 +114,54 @@ pub fn find(line: &[char], at: usize) -> Option<(Candidate, Range<usize>)> {
     (at >= s && at < e).then(|| (Candidate::Path(body.to_string()), s..e))
 }
 
+/// A path with spaces in it ("C:\\Users\\me\\video drone v1.mp4"): around character `at`, the longest stretch of the line
+/// that starts like a path (a drive, `\\\\`, `~\\`, `%VAR%\\`, after a quote or a space) and that `exists` says is
+/// there, ending where a word ends. Tried when the word under the pointer is not a link by itself; `exists` is asked
+/// a few times at most (each start, then each word end from the longest). A network path is not looked up (see
+/// [`resolve_path`]), so only quotes around it tell where it ends.
+pub fn find_spaced_path(line: &[char], at: usize, exists: impl Fn(&str) -> bool) -> Option<(String, Range<usize>)> {
+    if at >= line.len() {
+        return None;
+    }
+    let starts_like_path = |i: usize| {
+        let rest = &line[i..];
+        let drive = rest.len() >= 3 && rest[0].is_ascii_alphabetic() && rest[1] == ':' && matches!(rest[2], '\\' | '/');
+        let begins_here = i == 0 || line[i - 1].is_whitespace() || matches!(line[i - 1], '"' | '\'' | '`' | '(' | '[' | '<');
+        let quoted_network = rest.starts_with(&['\\', '\\']) && i > 0 && line[i - 1] == '"';
+        begins_here && (drive || quoted_network || rest.starts_with(&['~', '\\']) || rest.starts_with(&['~', '/']) || rest.first() == Some(&'%'))
+    };
+    // starts at or before the pointer, nearest first, on this stretch of text (not past a quote or a bar)
+    let mut starts = Vec::new();
+    let mut i = at + 1;
+    while i > 0 && starts.len() < 3 {
+        i -= 1;
+        if matches!(line[i], '"' | '|' | '│' | '<' | '>' | '\0') && i != at {
+            break;
+        }
+        if starts_like_path(i) {
+            starts.push(i);
+        }
+    }
+    for s in starts {
+        // word ends after the pointer, longest first; a link stops at a quote, a bar or the line's end
+        let limit = (at..line.len()).find(|j| matches!(line[*j], '"' | '\'' | '`' | '|' | '│' | '<' | '>' | '\0')).unwrap_or(line.len());
+        let mut ends: Vec<usize> = (at + 1..=limit).filter(|e| *e == limit || line[*e].is_whitespace()).collect();
+        ends.reverse();
+        for e in ends.into_iter().take(8) {
+            let text: String = line[s..e].iter().collect();
+            let text = trim_trailing(text.trim_end());
+            if !text.contains(' ') {
+                continue;
+            }
+            if exists(text) {
+                let end = s + text.chars().count();
+                return (at < end).then(|| (text.to_string(), s..end));
+            }
+        }
+    }
+    None
+}
+
 /// Punctuation a sentence puts after a link, and a closing bracket that has no opening one in the link.
 fn trim_trailing(s: &str) -> &str {
     let mut s = s;
@@ -280,6 +328,37 @@ mod tests {
         assert_eq!(expand_env("%NOT_SET_HERE_X%\\a"), "%NOT_SET_HERE_X%\\a");
         assert_eq!(expand_env("100% sure"), "100% sure");
         assert_eq!(resolve_path("%LOCALAPPDATA%", None), Some(std::path::PathBuf::from(&local)));
+    }
+
+    #[test]
+    fn a_path_with_spaces_is_found_from_any_of_its_words() {
+        use super::find_spaced_path;
+        let line: Vec<char> = r"Video burada: C:\Users\me\palmera drone v1.mp4 (son hali)".chars().collect();
+        let exists = |p: &str| p == r"C:\Users\me\palmera drone v1.mp4";
+        let pos = |w: &str| line.iter().collect::<String>().find(w).map(|b| line.iter().collect::<String>()[..b].chars().count()).unwrap();
+        for word in ["C:", "palmera drone", "drone", "v1.mp4"] {
+            let (text, range) = find_spaced_path(&line, pos(word) + 1, exists).unwrap_or_else(|| panic!("{word}"));
+            assert_eq!(text, r"C:\Users\me\palmera drone v1.mp4");
+            assert_eq!(range.start, pos("C:"));
+        }
+        // words before the path or after it are not part of it
+        assert_eq!(find_spaced_path(&line, pos("burada"), exists), None);
+        assert_eq!(find_spaced_path(&line, pos("hali"), exists), None);
+        // nothing that does not exist
+        assert_eq!(find_spaced_path(&line, pos("drone"), |_| false), None);
+    }
+
+    #[test]
+    fn words_after_a_network_path_are_not_part_of_it() {
+        use super::find_spaced_path;
+        // (a network path always counts as there)
+        let find = |line: &str, word: &str| {
+            let chars: Vec<char> = line.chars().collect();
+            find_spaced_path(&chars, line.find(word).unwrap(), |_| true).map(|(text, _)| text)
+        };
+        assert_eq!(find(r"copied \\nas\share\report.pdf to the backup folder", "backup"), None);
+        assert_eq!(find(r#"copied "\\nas\share\my report.pdf" to the backup folder"#, "report").as_deref(), Some(r"\\nas\share\my report.pdf"));
+        assert_eq!(find(r#"copied "\\nas\share\my report.pdf" to the backup folder"#, "backup"), None);
     }
 
     #[test]
