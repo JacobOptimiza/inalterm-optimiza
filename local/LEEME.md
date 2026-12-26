@@ -8,8 +8,8 @@ La flecha junto a + abre los perfiles, las divisiones, el árbol, la paleta y lo
 
 ## Actualización
 
-En nushell, anade a config.nu una sola linea: use C:/Users/User/programacion/inalterm/local/nushell.nu * y ajusta la ruta si el repo esta en otra. El comando es inalterm update, con --test y --restore. Se actualiza solo con el repo, sin copiar nada.
 
+En nushell, anade a config.nu una sola linea: use C:/Users/User/programacion/inalterm/local/nushell.nu * y ajusta la ruta si el repo esta en otra. El comando es inalterm update, con --test, --restore y --build. Descarga la release verificada sin compilar, requiere GitHub CLI (gh). Solo con --build compila en local.
 Hay dos fases y no se mezclan: el repo integra y publica; el actualizador local sincroniza, valida e instala.
 
 ### Fase repo: integrar una versión oficial nueva

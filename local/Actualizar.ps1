@@ -1,6 +1,6 @@
 #requires -Version 7.5
 [CmdletBinding()]
-param([switch]$Equilibrado,[switch]$SoloPrueba,[switch]$Restaurar)
+param([switch]$Equilibrado,[switch]$SoloPrueba,[switch]$Restaurar,[switch]$Compilar)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $addon=Join-Path $env:LOCALAPPDATA 'rustyfiles-addons\inalterm'
@@ -40,9 +40,35 @@ try {
     $head=git rev-parse HEAD
     $mark=Join-Path $HOME "Tools\Inalterm\Respaldo\$v\installed.stamp"
     $installed=Join-Path $addon "$v\inalterm.exe"
-    if(!$SoloPrueba -and (Test-Path $mark) -and (Test-Path $installed) -and "$(Get-Content $mark -Raw)".Trim() -eq "$head $((Get-FileHash $installed).Hash)"){Write-Host 'Ya al día';return}
     $manifest=Get-Content Cargo.toml -Raw
     if(!$manifest.Contains('version = "'+$v+'"')){if($SoloPrueba){Write-Warning 'La versión del código difiere del complemento.'}else{throw 'La versión del código difiere del complemento.'}}
+    $downloadDir=$null
+    if(!$SoloPrueba -and !$Compilar){
+        # Camino normal: descargar la release opt-<version>-N mas reciente,
+        # verificada por SHA-256 y attestation. Sin fallback a compilar.
+        if(!(Get-Command gh -ErrorAction SilentlyContinue)){throw 'Falta GitHub CLI (gh). Instálalo o usa -Compilar.'}
+        $tags=@(gh api repos/JacobOptimiza/inalterm-optimiza/releases --jq '.[].tag_name' | Where-Object {$_ -match "^opt-$([regex]::Escape($v))-(\d+)$"} | Sort-Object {[int]($_ -replace '.*-','')})
+        if($LASTEXITCODE -or !$tags){throw "No hay release opt-$v-N publicada. No se compila como fallback, usa -Compilar si quieres."}
+        $tag=$tags[-1]
+        $head=(git ls-remote fork "refs/tags/$tag^{}" "refs/tags/$tag" | Select-Object -First 1) -split '\s+' | Select-Object -First 1
+        if(!$head){throw "No se pudo resolver la etiqueta $tag"}
+        if((Test-Path $mark) -and (Test-Path $installed) -and "$(Get-Content $mark -Raw)".Trim() -eq "$head $((Get-FileHash $installed).Hash)"){Write-Host 'Ya al día';return}
+        $downloadDir=New-Item -ItemType Directory "$env:TEMP\inal-download-$([guid]::NewGuid())"
+        $zipName="inalterm-optimiza-$v-$($tag -replace '.*-','')-x64.zip"
+        gh release download $tag -R JacobOptimiza/inalterm-optimiza -p $zipName -p "$zipName.sha256" -D $downloadDir.FullName
+        if($LASTEXITCODE){throw 'Falló la descarga de la release'}
+        $zip=Join-Path $downloadDir.FullName $zipName
+        $expected=((Get-Content "$zip.sha256" -Raw).Trim() -split '\s+')[0]
+        if((Get-FileHash $zip).Hash.ToLowerInvariant() -ne $expected.ToLowerInvariant()){throw 'El SHA-256 de la descarga no coincide'}
+        gh attestation verify $zip -R JacobOptimiza/inalterm-optimiza --signer-workflow JacobOptimiza/inalterm-optimiza/.github/workflows/optimiza-release.yml --source-ref "refs/tags/$tag"
+        if($LASTEXITCODE){throw 'La attestation de la descarga no es válida'}
+        Expand-Archive -LiteralPath $zip -DestinationPath $downloadDir.FullName -Force
+        # Probar exactamente la combinacion que quedara instalada: exe de la
+        # release con las DLL del complemento registrado.
+        Copy-Item (Join-Path $addon "$v\conpty.dll"),(Join-Path $addon "$v\OpenConsole.exe") $downloadDir.FullName -Force
+        $bin=Join-Path $downloadDir.FullName 'inalterm.exe'
+    } else {
+    if(!$SoloPrueba -and (Test-Path $mark) -and (Test-Path $installed) -and "$(Get-Content $mark -Raw)".Trim() -eq "$head $((Get-FileHash $installed).Hash)"){Write-Host 'Ya al día';return}
     $env:CARGO_TARGET_DIR="$env:TEMP\inal-compact-build"
     $scheme=[regex]::Match((powercfg /getactivescheme | Out-String),'[a-fA-F0-9-]{36}').Value
     try {
@@ -53,6 +79,7 @@ try {
         if($LASTEXITCODE){throw 'Fallaron las pruebas'}
     } finally {if($Equilibrado -and $scheme){powercfg /setactive $scheme;if($LASTEXITCODE){throw 'No se pudo restaurar el plan de energia'}}}
     $bin="$env:CARGO_TARGET_DIR\release\inalterm.exe"
+    }
     $profileDir=New-Item -ItemType Directory "$env:TEMP\inal-check-$([guid]::NewGuid())"
     $previous=$env:INALTERM_CONFIG_DIR
     $previousNoHost=$env:INALTERM_NO_HOST
@@ -74,7 +101,7 @@ try {
         if(!$proc.WaitForExit(30000)){throw 'La ventana de prueba sigue abierta'}
     } finally {$env:INALTERM_CONFIG_DIR=$previous;$env:INALTERM_NO_HOST=$previousNoHost}
     if(!$SoloPrueba){
-        if((git rev-parse HEAD) -ne $head -or (git status --porcelain)){throw 'El código cambió durante la prueba'}
+        if((git status --porcelain)){throw 'El código cambió durante la prueba'}
         $metaNow=Get-Content "$addon/installed.json" -Raw | ConvertFrom-Json
         if($metaNow.version -ne $v -or $metaNow.exe -ne 'inalterm.exe'){throw 'El complemento registrado cambió durante la prueba'}
         & "$PSScriptRoot/Instalar.ps1" -Version $v -Bin $bin
