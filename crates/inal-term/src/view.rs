@@ -2131,7 +2131,7 @@ impl TerminalView {
             return;
         }
         if e.button == MouseButton::Left && link_mod(&e.modifiers) && self.hover.is_some() {
-            self.open_hover(cx);
+            self.open_hover(e.modifiers.shift, cx);
             return;
         }
         let Some((pt, side, cell)) = self.grid_point(e.position) else { return };
@@ -2744,10 +2744,12 @@ impl TerminalView {
         Some(HoverLink { start: cells[range.start], end, target })
     }
 
-    fn open_hover(&mut self, cx: &mut Context<Self>) {
+    /// Opens the link under the mouse; with shift (Ctrl+Shift+click) a path is shown in the folder it is in instead.
+    fn open_hover(&mut self, shift: bool, cx: &mut Context<Self>) {
         let Some(h) = self.hover.clone() else { return };
         match h.target {
             LinkTarget::Url(u) => cx.open_url(&u),
+            LinkTarget::Path(p) if shift => cx.reveal_path(&p),
             LinkTarget::Path(p) => cx.emit(TerminalEvent::OpenPath(p)),
         }
     }
