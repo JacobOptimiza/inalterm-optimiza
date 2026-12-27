@@ -447,7 +447,8 @@ mod tests {
         // bash shells: single quotes; WSL: its own path
         assert_eq!(quote_paths_for(&[r"C:\x\$(id).txt"], "git-bash"), r"'C:\x\$(id).txt'");
         assert_eq!(quote_paths_for(&[r"C:\a b\it's"], "wsl:Ubuntu"), r"'/mnt/c/a b/it'\''s'");
-        assert_eq!(quote_paths_for(&[r"C:\src\main.rs"], "wsl"), "/mnt/c/src/main.rs");    }
+        assert_eq!(quote_paths_for(&[r"C:\src\main.rs"], "wsl"), "/mnt/c/src/main.rs");
+    }
 
     #[cfg(not(windows))]
     #[test]

@@ -1358,6 +1358,11 @@ impl Workspace {
     /// the file manager. A folder becomes the tree's root.
     fn open_file(&mut self, path: &Path, from_output: bool, cx: &mut Context<Self>) {
         if path.is_dir() {
+            // on the Mac an app, an installer or a script bundle is a folder that `open` runs: it is shown, not run
+            if cfg!(target_os = "macos") && from_output && inal_term::runs_when_opened(path) {
+                cx.reveal_path(path);
+                return;
+            }
             // with the file tree in view it shows the folder; with it closed a click on a folder did nothing that
             // could be seen, so the folder opens in the file manager
             if self.state.sidebar_open {
