@@ -1,0 +1,35 @@
+name: Inalterm Windows helper
+on:
+  push:
+    tags: ["helper-v*"]
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: github.repository == 'JacobOptimiza/inalterm-optimiza'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -notmatch '^helper-v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid version' }
+          git merge-base --is-ancestor HEAD origin/optimiza
+          if ($LASTEXITCODE) { throw 'Unexpected branch' }
+          cargo build --locked --release --manifest-path local/bridge/Cargo.toml
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          Copy-Item local/bridge/target/release/inal-check.exe .
+          (Get-FileHash inal-check.exe).Hash | Set-Content inal-check.exe.sha256
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: inal-check.exe
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME inal-check.exe inal-check.exe.sha256 --prerelease --title "Nushell Windows helper $env:GITHUB_REF_NAME" --notes "Windows x64 window check and shortcut repair for the Nushell updater."
