@@ -131,7 +131,7 @@ def install [exe: path, bin: path, save: path, before: string, after: string] {
         }
         try { rm $prev } catch { print 'La sesión anterior sigue abierta. Se conservará hasta la siguiente actualización.' }
         for f in (ls $save | where type == file | get name) {
-            if ($f | path basename) =~ '^[A-F0-9]{64}\.exe$' and $f != $backup { try { rm $f } }
+            if ($f | path basename) =~ '^[A-F0-9]{64}\.exe$' and ($f | path basename) != $"($before).exe" { try { rm $f } }
         }
     } catch {|err|
         rm -f $stage
