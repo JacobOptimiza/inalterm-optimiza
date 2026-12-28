@@ -11,14 +11,29 @@ def checked [] {
     $r.stdout | str trim
 }
 
+# Never export a Git credential to the terminal, the probe or the build.
+def --wrapped github [...args: string] {
+    $env.GH_HOST = 'github.com'
+    let cfg = $env.GH_CONFIG_DIR? | default ($env.APPDATA | path join 'GitHub CLI')
+    if ($env.GH_TOKEN? | is-empty) and ($env.GITHUB_TOKEN? | is-empty) and not ($cfg | path join hosts.yml | path exists) {
+        $env.GCM_INTERACTIVE = 'never'
+        $env.GIT_TERMINAL_PROMPT = '0'
+        let result = ("protocol=https\nhost=github.com\n\n" | ^git credential fill | complete)
+        if $result.exit_code != 0 { error make {msg: 'Ejecuta gh auth login para GitHub.com.'} }
+        let token = $result.stdout | lines | where {|line| $line | str starts-with 'password=' } | first | str substring 9..
+        $env.GH_TOKEN = $token
+    }
+    ^gh ...$args | complete
+}
+
 def helper [tmp: path] {
     let cache = $env.LOCALAPPDATA | path join inalterm-optimiza $helper_tag
     let exe = $cache | path join inal-check.exe
     if ($exe | path exists) and (digest $exe) == $helper_sha { return $exe }
     let fresh = $tmp | path join inal-check.exe
-    ^gh release download $helper_tag -R $repo -p inal-check.exe -D $tmp | complete | checked | ignore
+    github "release" "download" $helper_tag -R $repo -p inal-check.exe -D $tmp | checked | ignore
     if (digest $fresh) != $helper_sha { error make {msg: 'SHA-256 del verificador incorrecto.'} }
-    ^gh attestation verify $fresh -R $repo --signer-workflow $"($repo)/.github/workflows/inal-check.yml" --source-ref $"refs/tags/($helper_tag)" | complete | checked | ignore
+    github "attestation" "verify" $fresh -R $repo --signer-workflow $"($repo)/.github/workflows/inal-check.yml" --source-ref $"refs/tags/($helper_tag)" | checked | ignore
     mkdir $cache
     cp -f $fresh $exe
     if (digest $exe) != $helper_sha { error make {msg: 'Error al guardar el verificador.'} }
@@ -37,7 +52,7 @@ def clean [] {
 
 def latest [v: string] {
     let prefix = $"opt-($v)-"
-    let list = (^gh api --paginate $"repos/($repo)/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | complete | checked)
+    let list = (github api --paginate $"repos/($repo)/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | checked)
     let ns = $list | lines | where {|t| $t | str starts-with $prefix } | each {|t| $t | str replace $prefix '' } | where {|n| $n =~ '^[1-9][0-9]*$' } | into int | sort
     if ($ns | is-empty) { error make {msg: $"Sin release compatible con ($v)."} }
     $"($prefix)($ns | last)"
@@ -78,12 +93,12 @@ def sync-source [v: string, build: bool] {
 def download [tmp: path, tag: string] {
     let name = $"inalterm-optimiza-($tag | str substring 4..)-x64.zip"
     let zip = $tmp | path join $name
-    let result = (^gh release download $tag -R $repo -p $name -p $"($name).sha256" -D $tmp | complete)
+    let result = (github "release" "download" $tag -R $repo -p $name -p $"($name).sha256" -D $tmp)
     if $result.exit_code != 0 { error make {msg: $result.stderr} }
     if (open -r $"($zip).sha256" | str trim | str lowercase) != $"(digest $zip | str lowercase)  ($name)" {
         error make {msg: 'SHA-256 incorrecto.'}
     }
-    let result = (^gh attestation verify $zip -R $repo --signer-workflow $"($repo)/.github/workflows/optimiza-release.yml" --source-ref $"refs/tags/($tag)" | complete)
+    let result = (github "attestation" "verify" $zip -R $repo --signer-workflow $"($repo)/.github/workflows/optimiza-release.yml" --source-ref $"refs/tags/($tag)")
     if $result.exit_code != 0 { error make {msg: $result.stderr} }
     let tar = $env.SystemRoot | path join System32 tar.exe
     let result = (^$tar -xf $zip -C $tmp inalterm.exe | complete)

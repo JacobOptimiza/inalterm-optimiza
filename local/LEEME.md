@@ -6,10 +6,21 @@ Fork público [JacobOptimiza/inalterm-optimiza](https://github.com/JacobOptimiza
 
 La flecha junto a + abre los perfiles, las divisiones, el árbol, la paleta y los ajustes. En el menú, pulsa la carpeta para elegir un directorio superior como raíz del árbol. Al pie se muestran el perfil, las dimensiones, el tema, el material, la versión y el aviso informativo si hay una actualización oficial pendiente, sin acción de salto a ella. Los indicadores y avisos permanecen en las pestañas. El espacio libre junto a los botones de ventana sirve para arrastrar la ventana. En una división superior derecha de menos de 280 píxeles lógicos los controles de ventana se colocan encima de esa fila para no tapar pestañas o botones.
 
-## Actualización
+## Actualización desde Nushell
 
+Requiere Windows x64, Nushell 0.118, Git, GitHub CLI y el complemento Inalterm instalado en RustyFiles. Usa una copia limpia de la rama optimiza con origin por HTTPS o local/compact con fork por HTTPS. Configura gh auth login. Si faltan la sesión de gh y sus variables, el actualizador consulta la credencial de Git para github.com sin interacción y la limita al proceso gh.
 
-En nushell, anade a config.nu una sola linea: use C:/Users/User/programacion/inalterm/local/nushell.nu * y ajusta la ruta si el repo esta en otra. El comando es inalterm update, con --test, --restore y --build. Descarga la release verificada sin compilar, requiere GitHub CLI (gh). Solo con --build compila en local.
+Agrega a config.nu la línea `use "C:/ruta/inalterm/local/nushell.nu" *` con tu ruta. Solo se carga la definición del comando al iniciar la terminal. También puedes ejecutar `nu -n local/Actualizar.nu` con las mismas opciones.
+
+| Comando | Operación |
+| --- | --- |
+| `inalterm update` | Consulta Git y las releases en paralelo, sincroniza por avance rápido y omite la descarga si coinciden la marca y el SHA-256 instalado. |
+| `inalterm update --test` | Descarga y verifica la publicación compatible. Prueba su ventana con las DLL registradas y un perfil aislado. No instala ni sincroniza Git. |
+| `inalterm update --restore` | Restaura la copia verificada de anterior.txt sin conexión. |
+| `inalterm update --build` | Compila localmente y ejecuta las pruebas de Rust. Es la única opción que requiere Cargo. |
+
+Las descargas se comprueban con SHA-256 y acreditación de GitHub para la etiqueta y el flujo exactos. El auxiliar Rust de local/bridge comprueba la ventana y corrige el destino del acceso directo si existe. Se descarga una vez en %LOCALAPPDATA%/inalterm-optimiza y se valida su huella antes de cada uso. Las sesiones abiertas continúan con su ejecutable. El respaldo de la versión se comparte con PowerShell. Nushell conserva los respaldos de versiones anteriores del complemento. No hay procesos residentes.
+
 Hay dos fases y no se mezclan: el repo integra y publica; el actualizador local sincroniza, valida e instala.
 
 ### Fase repo: integrar una versión oficial nueva
