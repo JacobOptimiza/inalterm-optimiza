@@ -15,7 +15,7 @@ use inal_tree::{FileTree, FileTreeEvent, IconProvider};
 use inal_ui::icons::{IconName, icon, names};
 use inal_ui::motion::{Clock, Motion, Spring, springs};
 use inal_ui::widgets::divider_v;
-use inal_ui::{Settings, Theme, t};
+use inal_ui::{Settings, SettingsError, Theme, t};
 use inal_zed::{ExtensionsPage, IconTheme, ZedStore};
 
 use crate::glass::{Glass, Poll};
@@ -220,6 +220,8 @@ pub struct Workspace {
     ctx_menu: Option<ContextMenu>,
     toasts: Vec<Toast>,
     next_toast_id: u64,
+    /// The toast about a mistake in settings.toml: it stays until the mistake is mended or the user closes it.
+    settings_toast: Option<u64>,
     /// Asked one after another, the first one first ("Close other tabs" can meet several busy ones).
     pending_close: Vec<PendingClose>,
     icon_theme: Option<Arc<IconTheme>>,
@@ -352,6 +354,7 @@ impl Workspace {
             cx.notify();
         }));
         subs.push(cx.observe_global::<shells::Shells>(|_, cx| cx.notify()));
+        subs.push(cx.observe_global::<SettingsError>(Self::sync_settings_error));
         subs.push(cx.observe_window_appearance(window, |_, window, cx| {
             Theme::set_system_dark(inal_ui::look::is_dark(window.appearance()), cx);
         }));
@@ -401,6 +404,7 @@ impl Workspace {
             ctx_menu: None,
             toasts: Vec::new(),
             next_toast_id: 1,
+            settings_toast: None,
             pending_close: Vec::new(),
             icon_theme: None,
             state,
@@ -431,6 +435,7 @@ impl Workspace {
         this.sync_active(window, cx);
         this.sync_icon_theme(cx);
         this.sync_backdrop(window, cx);
+        this.sync_settings_error(cx);
         this.dev_open(window, cx);
         this
     }
@@ -1162,7 +1167,7 @@ impl Workspace {
 
     fn on_tree(&mut self, _: &Entity<FileTree>, e: &FileTreeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match e {
-            FileTreeEvent::OpenFile(p) => self.open_file(p, cx),
+            FileTreeEvent::OpenFile(p) => self.open_file(p, false, cx),
             FileTreeEvent::OpenTerminalHere(p) => self.open_terminal(None, Some(p.clone()), window, cx),
             FileTreeEvent::Copy(text) => inal_term::copy(text.clone(), cx),
             FileTreeEvent::InsertPath(p) => {
@@ -1281,7 +1286,7 @@ impl Workspace {
                 }
                 cx.notify();
             }
-            TerminalEvent::OpenPath(p) => self.open_file(p, cx),
+            TerminalEvent::OpenPath(p) => self.open_file(p, true, cx),
             TerminalEvent::CommandFinished(code) => {
                 let (is_agent, dur, title) = {
                     let t = term.read(cx);
@@ -1343,10 +1348,16 @@ impl Workspace {
         sound::play(&s.notification_sound, cue);
     }
 
-    /// A file from the tree or a ctrl-click: in `$EDITOR` (typed into the active terminal) when that is set, else
-    /// with the program Windows has for it. A folder becomes the tree's root.
-    fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+    /// A file from the tree or (`from_output`) a ctrl-click: in `$EDITOR` (typed into the active terminal) when that
+    /// is set, else with the program Windows has for it; a program or script clicked in the output is only shown in
+    /// the file manager. A folder becomes the tree's root.
+    fn open_file(&mut self, path: &Path, from_output: bool, cx: &mut Context<Self>) {
         if path.is_dir() {
+            // on the Mac an app, an installer or a script bundle is a folder that `open` runs: it is shown, not run
+            if cfg!(target_os = "macos") && from_output && inal_term::runs_when_opened(path) {
+                cx.reveal_path(path);
+                return;
+            }
             // with the file tree in view it shows the folder; with it closed a click on a folder did nothing that
             // could be seen, so the folder opens in the file manager
             if self.state.sidebar_open {
@@ -1362,6 +1373,9 @@ impl Workspace {
             let quoted = typed_paths(&t, &[path.to_path_buf()], cx);
             let line = format!("{} {}\r", editor.trim(), quoted.trim_end());
             t.update(cx, |t, cx| t.send_text(&line, cx));
+        } else if from_output && inal_term::runs_when_opened(path) {
+            // a program or a script named in the output (or behind a link in it) is shown, not run
+            cx.reveal_path(path);
         } else {
             cx.open_with_system(path);
         }
@@ -1694,6 +1708,24 @@ impl Workspace {
         open_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        let id = self.add_toast(title, body, kind, target_term, open_path, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = this.update(cx, |ws, cx| ws.dismiss_toast(id, cx));
+        })
+        .detach();
+    }
+
+    /// Shows a toast that stays until `dismiss_toast`.
+    fn add_toast(
+        &mut self,
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+        kind: ToastKind,
+        target_term: Option<WeakEntity<TerminalView>>,
+        open_path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         let id = self.next_toast_id;
         self.next_toast_id += 1;
         self.toasts.push(Toast {
@@ -1704,15 +1736,26 @@ impl Workspace {
             target_term,
             open_path,
         });
-        if self.toasts.len() > 3 {
-            self.toasts.remove(0);
+        if self.toasts.len() > 3
+            && let Some(oldest) = self.toasts.iter().position(|t| Some(t.id) != self.settings_toast)
+        {
+            self.toasts.remove(oldest);
         }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
-            let _ = this.update(cx, |ws, cx| ws.dismiss_toast(id, cx));
-        })
-        .detach();
         cx.notify();
+        id
+    }
+
+    /// Tells a mistake in settings.toml for as long as it is there: nothing the file says is used, and after a start
+    /// that means every setting is at its default.
+    fn sync_settings_error(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.settings_toast.take() {
+            self.dismiss_toast(id, cx);
+        }
+        if let Some(mistake) = cx.global::<SettingsError>().0.clone() {
+            let file = inal_ui::paths::settings_file();
+            let id = self.add_toast(t!("settings.toml can't be read"), mistake, ToastKind::Error, None, Some(file), cx);
+            self.settings_toast = Some(id);
+        }
     }
 
     fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -2305,7 +2348,9 @@ impl Workspace {
                             } else if let Some(t) = target_term.as_ref().and_then(|w| w.upgrade()) {
                                 this.activate_terminal(&t, window, cx);
                             }
-                            this.dismiss_toast(id, cx);
+                            if this.settings_toast != Some(id) {
+                                this.dismiss_toast(id, cx);
+                            }
                         }))
                     })
                     .child(div().mt(px(5.)).size(px(7.)).flex_none().rounded_full().bg(dot_color))
@@ -2668,6 +2713,20 @@ fn make_extensions(window: &mut Window, cx: &mut App) -> (Box<dyn PaneItem>, Mad
     (Box::new(item), Made::Extensions(view))
 }
 
+/// A folder on a network share other than WSL's. Looking at it waits for the server: a saved tab in one that cannot
+/// be reached held the window for seconds at every start, so such a tab starts in the home folder.
+fn on_another_computer(path: &Path) -> bool {
+    let s = path.as_os_str().to_string_lossy().replace('/', "\\");
+    let Some(mut rest) = s.strip_prefix("\\\\") else { return false };
+    // `\\?\C:\x` is a local path written long; `\\?\UNC\server\share` a network one
+    if let Some(long) = rest.strip_prefix("?\\").or_else(|| rest.strip_prefix(".\\")) {
+        let Some(unc) = long.get(..4).filter(|p| p.eq_ignore_ascii_case("UNC\\")).map(|_| &long[4..]) else { return false };
+        rest = unc;
+    }
+    let host = rest.split('\\').next().unwrap_or("").to_ascii_lowercase();
+    host != "wsl.localhost" && host != "wsl$"
+}
+
 /// An item from a saved layout. A terminal whose folder is gone starts in the home folder.
 fn make_saved(key: &str, made: &Rc<std::cell::RefCell<Vec<Made>>>, window: &mut Window, cx: &mut App) -> Option<Box<dyn PaneItem>> {
     let (item, m) = match parse_key(key)? {
@@ -2676,7 +2735,7 @@ fn make_saved(key: &str, made: &Rc<std::cell::RefCell<Vec<Made>>>, window: &mut 
             make_terminal(
                 SpawnOptions {
                     shell,
-                    cwd: cwd.filter(|c| c.is_dir()),
+                    cwd: cwd.filter(|c| !on_another_computer(c) && c.is_dir()),
                     attach: session,
                     name,
                     tab_color: color.map(|hex| rgb(hex).into()),

@@ -218,6 +218,67 @@ fn looks_like_path(s: &str) -> bool {
 }
 
 /// The file or folder a path candidate names, if it exists: relative paths are taken from `cwd`.
+/// What a link opens when its address is not on the screen: an OSC 8 hyperlink, whose text can say
+/// "https://example.com" over any target, or a `file:` address. Only a web or mail address opens as it is. A `file:`
+/// target is the file or folder it names when that is on this computer (it then opens like a path in the output, see
+/// [`resolve_path`]); a network one is not looked up. Anything else (a bare path, `ms-settings:`, `search-ms:`…) is
+/// not opened: an OSC 8 link with such a target is read as the text under it.
+pub fn hidden_target(uri: &str) -> Option<HiddenTarget> {
+    let lower = uri.trim().to_ascii_lowercase();
+    if ["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
+        return Some(HiddenTarget::Web(uri.trim().to_string()));
+    }
+    let rest = lower.strip_prefix("file://").map(|_| &uri.trim()[7..])?;
+    let slash = rest.find('/')?;
+    let host = &rest[..slash];
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    let path = crate::osc::normalize(&crate::osc::percent_decode(&rest[slash..]))?;
+    let s = path.as_os_str().to_string_lossy();
+    if s.starts_with("\\\\") || s.starts_with("//") {
+        return None;
+    }
+    path.exists().then_some(HiddenTarget::File(path))
+}
+
+/// See [`hidden_target`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum HiddenTarget {
+    Web(String),
+    File(PathBuf),
+}
+
+/// Whether the system runs this file when it is opened with its default program (a program, a script, a shortcut, an
+/// installer): a click on such a path shows it in the file manager instead.
+pub fn runs_when_opened(path: &Path) -> bool {
+    const RUN: &[&str] = &[
+        "exe", "com", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp", "msc",
+        "scr", "cpl", "hta", "pif", "lnk", "url", "reg", "inf", "appref-ms", "application", "jar", "py", "pyw", "sh",
+        "appx", "appxbundle", "msix", "msixbundle", "settingcontent-ms", "library-ms", "diagcab", "chm", "scf", "xll",
+    ];
+    // The Mac's `open` runs more than Windows' list: an app bundle (a folder), Terminal's command files, installers,
+    // Automator and AppleScript files, and Finder's link files, which open what they point at.
+    #[cfg(target_os = "macos")]
+    const RUN_MAC: &[&str] = &[
+        "app", "command", "tool", "terminal", "workflow", "action", "pkg", "mpkg", "scpt", "scptd", "applescript",
+        "webloc", "inetloc", "fileloc", "prefpane", "saver", "osax",
+    ];
+    #[cfg(not(target_os = "macos"))]
+    const RUN_MAC: &[&str] = &[];
+    let ext = path.extension().and_then(|e| e.to_str());
+    if ext.is_some_and(|e| RUN.iter().chain(RUN_MAC).any(|r| r.eq_ignore_ascii_case(e))) {
+        return true;
+    }
+    // On the Mac `open` runs a file with no extension that may be executed in Terminal
+    #[cfg(target_os = "macos")]
+    if ext.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        return std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    }
+    false
+}
+
 pub fn resolve_path(text: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     let text = &expand_env(text);
     let expanded = if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
@@ -346,6 +407,70 @@ mod tests {
         assert_eq!(find_spaced_path(&line, pos("hali"), exists), None);
         // nothing that does not exist
         assert_eq!(find_spaced_path(&line, pos("drone"), |_| false), None);
+
+        // a folder, with spaces in several of its parts and a word glued on after it
+        let line: Vec<char> = r"Files are in D:\my work 2026\shop\2026 12 paper bag folder:".chars().collect();
+        let folder = r"D:\my work 2026\shop\2026 12 paper bag";
+        let pos = |w: &str| line.iter().collect::<String>().find(w).map(|b| line.iter().collect::<String>()[..b].chars().count()).unwrap();
+        for word in ["D:", "work", "shop", "12", "bag"] {
+            let found = find_spaced_path(&line, pos(word) + 1, |p| p == folder).map(|(text, _)| text);
+            assert_eq!(found.as_deref(), Some(folder), "{word}");
+        }
+        assert_eq!(find_spaced_path(&line, pos("folder") + 2, |p| p == folder), None);
+    }
+
+    #[test]
+    fn a_hidden_target_opens_only_web_mail_and_local_files() {
+        use super::{HiddenTarget, hidden_target, runs_when_opened};
+        use std::path::Path;
+        assert_eq!(hidden_target("https://example.com/docs"), Some(HiddenTarget::Web("https://example.com/docs".into())));
+        assert_eq!(hidden_target("MAILTO:a@b.c"), Some(HiddenTarget::Web("MAILTO:a@b.c".into())));
+        // a bare path or another scheme is not opened
+        assert_eq!(hidden_target("D:/test/marker.cmd"), None);
+        assert_eq!(hidden_target(r"C:\Windows\System32\calc.exe"), None);
+        assert_eq!(hidden_target("ms-settings:privacy"), None);
+        assert_eq!(hidden_target("search-ms:query=x"), None);
+        // a network file is not looked up
+        assert_eq!(hidden_target("file://server/share/a.txt"), None);
+        assert_eq!(hidden_target("file:////server/share/a.txt"), None);
+        // a local file that is there
+        let dir = std::env::temp_dir();
+        let file = dir.join(format!("inal-hidden-{}.txt", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        let uri = format!("file:///{}", file.to_string_lossy().replace('\\', "/").trim_start_matches('/').replace(' ', "%20"));
+        assert_eq!(hidden_target(&uri), Some(HiddenTarget::File(file.clone())));
+        assert_eq!(hidden_target(&uri.replace("file:///", "file://localhost/")), Some(HiddenTarget::File(file.clone())));
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(hidden_target(&uri), None);
+        assert!(runs_when_opened(Path::new(r"D:\test\marker.CMD")));
+        assert!(runs_when_opened(Path::new(r"C:\x\setup.exe")));
+        assert!(!runs_when_opened(Path::new(r"C:\x\notes.txt")));
+        assert!(!runs_when_opened(Path::new(r"C:\x\folder")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_runs_bundles_scripts_and_executables() {
+        use super::runs_when_opened;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        for p in ["/Applications/Calculator.app", "/x/run.command", "/x/Setup.PKG", "/x/a.mpkg", "/x/s.scpt", "/x/s.applescript",
+                  "/x/w.workflow", "/x/t.terminal", "/x/t.tool", "/x/site.webloc", "/x/i.inetloc", "/x/f.fileloc", "/x/run.sh"] {
+            assert!(runs_when_opened(Path::new(p)), "{p}");
+        }
+        assert!(!runs_when_opened(Path::new("/x/notes.txt")));
+        assert!(!runs_when_opened(Path::new("/x/no-such-file")));
+        // a file with no extension runs in Terminal when it may be executed, and opens as text otherwise
+        let dir = std::env::temp_dir().join(format!("inal-exec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tool");
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!runs_when_opened(&file));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(runs_when_opened(&file));
+        assert!(!runs_when_opened(&dir), "a plain folder is shown, not run");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

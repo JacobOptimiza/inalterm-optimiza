@@ -1,6 +1,6 @@
 # inalterm compacto para RustyFiles
 
-Fork público [JacobOptimiza/inalterm-optimiza](https://github.com/JacobOptimiza/inalterm-optimiza), rama optimiza, sobre la base oficial [gelenmedya/inalterm v0.2.2](https://github.com/gelenmedya/inalterm/releases/tag/v0.2.2). La copia de trabajo está en %USERPROFILE%\programacion\inalterm, rama local/compact siguiendo a fork/optimiza. El repo es la fuente de verdad: lo local se actualiza desde el repo, nunca al revés.
+Fork público [JacobOptimiza/inalterm-optimiza](https://github.com/JacobOptimiza/inalterm-optimiza), rama optimiza, sobre la base oficial [gelenmedya/inalterm v0.2.4](https://github.com/gelenmedya/inalterm/releases/tag/v0.2.4). La copia de trabajo está en %USERPROFILE%\programacion\inalterm, rama local/compact siguiendo a fork/optimiza. El repo es la fuente de verdad: lo local se actualiza desde el repo, nunca al revés.
 
 ## Uso
 

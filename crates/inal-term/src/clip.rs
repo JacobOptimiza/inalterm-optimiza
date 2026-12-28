@@ -51,21 +51,47 @@ pub fn save_png(other: Other) -> Result<PathBuf, String> {
 /// Paths as they are pasted: each quoted when it has a space or a character shells treat specially, spaces between.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn quote_paths(paths: &[impl AsRef<Path>]) -> String {
-    quote_paths_for(paths, false)
+    quote_paths_for(paths, "cmd")
 }
 
-/// Paths formatted for pasting into either a Windows shell or a WSL POSIX shell (`/mnt/<drive>/...` and
-/// `\\wsl.localhost\<distro>\...` -> `/...`).
-pub fn quote_paths_for(paths: &[impl AsRef<Path>], wsl: bool) -> String {
+/// Paths formatted for pasting into the shell whose profile id is `shell` ("pwsh", "cmd", "git-bash", "wsl:Ubuntu"…):
+/// WSL gets its POSIX path (`/mnt/<drive>/...`, `\\wsl.localhost\<distro>\...` -> `/...`).
+///
+/// - PowerShell: single quotes, where nothing expands; each of the quote characters PowerShell reads as a single quote
+///   (`'` and U+2018 to U+201B) doubled. In double quotes `$(...)` in a file name would run.
+/// - Git Bash, bash, zsh and WSL: single quotes, a `'` written `'\''`.
+/// - cmd and others: double quotes (a Windows path cannot hold `"`). On the Mac and Linux "others" get single quotes.
+pub fn quote_paths_for(paths: &[impl AsRef<Path>], shell: &str) -> String {
+    let wsl = shell == "wsl" || shell.starts_with("wsl:");
+    let safe = |s: &str, extra: &str| !s.is_empty() && !s.starts_with('-') && s.chars().all(|c| c.is_alphanumeric() || extra.contains(c));
     paths
         .iter()
         .map(|p| {
-            if wsl {
-                let s = to_wsl_path(p.as_ref());
-                if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "/:._-+@%,".contains(c)) {
+            // On the Mac and Linux every shell but PowerShell (and cmd, which is Windows' own) reads POSIX quotes (fish, sh, a tab with no profile);
+            // cmd's double quotes would let `$(...)` in a file name run there.
+            let posix = wsl || matches!(shell, "git-bash" | "bash" | "zsh") || (!cfg!(windows) && !matches!(shell, "pwsh" | "powershell" | "cmd"));
+            if posix {
+                let s = if wsl { to_wsl_path(p.as_ref()) } else { p.as_ref().to_string_lossy().into_owned() };
+                // (a backslash escapes the next character in a POSIX shell: on the Mac and Linux it is quoted)
+                if safe(&s, if cfg!(windows) { "/\\:._-+@%," } else { "/:._-+@%," }) {
                     s
                 } else {
                     format!("'{}'", s.replace('\'', r"'\''"))
+                }
+            } else if matches!(shell, "pwsh" | "powershell") {
+                let s = p.as_ref().to_string_lossy();
+                if safe(&s, "\\/:._-") {
+                    s.into_owned()
+                } else {
+                    let mut out = String::from("'");
+                    for c in s.chars() {
+                        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+                            out.push(c);
+                        }
+                        out.push(c);
+                    }
+                    out.push('\'');
+                    out
                 }
             } else {
                 let s = p.as_ref().to_string_lossy();
@@ -414,5 +440,25 @@ mod tests {
     #[test]
     fn paths_are_quoted_when_needed() {
         assert_eq!(quote_paths(&[r"C:\a\b.png", r"C:\My Files\c.txt"]), r#"C:\a\b.png "C:\My Files\c.txt""#);
+        // PowerShell: nothing in a file name expands or ends the quotes
+        assert_eq!(quote_paths_for(&[r"C:\a\b.png", r"C:\x\report$(1+1).txt"], "pwsh"), r"C:\a\b.png 'C:\x\report$(1+1).txt'");
+        assert_eq!(quote_paths_for(&["C:\\x\\a\u{2019};Write-Output RAN;\u{2019}"], "powershell"), "'C:\\x\\a\u{2019}\u{2019};Write-Output RAN;\u{2019}\u{2019}'");
+        assert_eq!(quote_paths_for(&[r"C:\it's"], "pwsh"), r"'C:\it''s'");
+        // bash shells: single quotes; WSL: its own path
+        assert_eq!(quote_paths_for(&[r"C:\x\$(id).txt"], "git-bash"), r"'C:\x\$(id).txt'");
+        assert_eq!(quote_paths_for(&[r"C:\a b\it's"], "wsl:Ubuntu"), r"'/mnt/c/a b/it'\''s'");
+        assert_eq!(quote_paths_for(&[r"C:\src\main.rs"], "wsl"), "/mnt/c/src/main.rs");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_shells_get_single_quotes() {
+        for shell in ["zsh", "bash", "fish", "sh", ""] {
+            assert_eq!(quote_paths_for(&["/Users/a/b.png"], shell), "/Users/a/b.png", "{shell}");
+            assert_eq!(quote_paths_for(&["/Users/a/My Files/it's $(id).png"], shell), r"'/Users/a/My Files/it'\''s $(id).png'", "{shell}");
+            assert_eq!(quote_paths_for(&[r"/tmp/a\b"], shell), r"'/tmp/a\b'", "{shell}");
+            assert_eq!(quote_paths_for(&["/tmp/`id`", "/tmp/x;y"], shell), "'/tmp/`id`' '/tmp/x;y'", "{shell}");
+        }
+        assert_eq!(quote_paths_for(&["/tmp/a b"], "pwsh"), "'/tmp/a b'");
     }
 }
