@@ -1,12 +1,11 @@
-const actualizar = path self Actualizar.ps1
+const actualizar = path self Actualizar.nu
 
-# Actualiza el fork local de inalterm descargando la release verificada
+# La lógica se carga bajo demanda para no ralentizar el inicio de la shell.
 export def "inalterm update" [
-    --test    # Compila y prueba sin instalar
-    --restore # Vuelve al ejecutable anterior
-    --build   # Compila en local en vez de descargar
+    --test    # Verifica la release y abre una ventana aislada sin instalar
+    --restore # Recupera el respaldo sin conexión
+    --build   # Compila y ejecuta las pruebas de Rust explícitamente
 ] {
-    if ([$test $restore $build] | where {|x| $x} | length) > 1 { error make {msg: "Usa solo uno de --test, --restore o --build"} }
-    let switches = [(if $test { "-SoloPrueba" }) (if $restore { "-Restaurar" }) (if $build { "-Compilar" })] | compact
-    ^pwsh -NoLogo -NoProfile -File $actualizar ...$switches
+    let args = [(if $test { '--test' }) (if $restore { '--restore' }) (if $build { '--build' })] | compact
+    ^$nu.current-exe -n $actualizar ...$args
 }
