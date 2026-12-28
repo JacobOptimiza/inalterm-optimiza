@@ -1,0 +1,27 @@
+# Optional terminal appearance
+theme = "inherit"
+backdrop = "inherit"
+animations = "inherit"
+zed_theme = "Dark Optimized"
+zed_icon_theme = ""
+accent = ""
+tint = -1
+font_family = "JetBrains Mono"
+font_size = 12.0
+line_height = 1.33
+font_weight = "normal"
+ui_font_family = ""
+terminal_opacity = 1.0
+cursor_style = "bar"
+cursor_blink = true
+
+# Terminal behavior
+copy_on_select = true
+scrollback = 100000
+show_file_tree = false
+follow_cwd = true
+show_hidden = true
+
+# Uncomment only if desired and available
+# default_shell = "nu"
+# font_ligatures = true

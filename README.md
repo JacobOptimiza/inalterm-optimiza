@@ -4,6 +4,8 @@
 
 [Upstream v0.2.2](https://github.com/gelenmedya/inalterm/tree/v0.2.2) · [Changes](https://github.com/JacobOptimiza/inalterm-optimiza/compare/a729555a78372af78dd1ea59b0937273b37c9668...optimiza) · [MIT](LICENSE) · [Companion file manager](https://github.com/JacobOptimiza/rustyfiles-optimiza)
 
+[Optional Dark Optimized theme and JetBrains Mono settings](optional/)
+
 ![Two terminal panes sharing a single row of tabs and window controls](docs/optimiza/tabs.png)
 
 I use split panes to keep a shell, a build and an interactive coding session in view. On a laptop, every permanent toolbar competes with the last lines of output. This fork puts window controls on the tab row and moves occasional actions into the menu beside **+**.
